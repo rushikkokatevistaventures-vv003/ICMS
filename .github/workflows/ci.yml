@@ -44,6 +44,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build shared package
+        run: pnpm --filter @icms/shared build
+
       - name: Validate Prisma schema
         env:
           DATABASE_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public

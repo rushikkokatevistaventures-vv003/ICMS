@@ -1,0 +1,1164 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  LOCKED
+  DISABLED
+}
+
+enum SessionAuthState {
+  PARTIAL_MFA
+  MFA_SETUP_REQUIRED
+  AUTHENTICATED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  INTERN
+  FREELANCER
+}
+
+enum EmploymentStatus {
+  ONBOARDING
+  ACTIVE
+  ON_NOTICE
+  INACTIVE
+  TERMINATED
+}
+
+enum ContractStatus {
+  DRAFT
+  ACTIVE
+  EXPIRED
+  TERMINATED
+  SUPERSEDED
+}
+
+enum ClientStatus {
+  PROSPECT
+  ACTIVE
+  ON_HOLD
+  INACTIVE
+  CHURNED
+}
+
+enum LeadStage {
+  NEW
+  CONTACTED
+  QUALIFIED
+  PROPOSAL_SENT
+  NEGOTIATION
+  WON
+  LOST
+}
+
+enum InteractionType {
+  CALL
+  EMAIL
+  MEETING
+  NOTE
+  PROPOSAL
+}
+
+enum ProjectStatus {
+  DRAFT
+  PLANNED
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+  ARCHIVED
+}
+
+enum MilestoneStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  DELAYED
+  CANCELLED
+}
+
+enum DeliverableStatus {
+  PENDING
+  IN_PROGRESS
+  SUBMITTED
+  ACCEPTED
+  REJECTED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  BACKLOG
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  BLOCKED
+  DONE
+  CANCELLED
+}
+
+enum WorkLogEntryMode {
+  TIMER
+  MANUAL
+}
+
+enum WorkLogStatus {
+  IN_PROGRESS
+  COMPLETED
+  SUBMITTED
+  APPROVED
+  REJECTED
+  LOCKED
+}
+
+enum TimesheetStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  LOCKED
+}
+
+enum AttendanceStatus {
+  CHECKED_IN
+  ON_BREAK
+  CHECKED_OUT
+  INCOMPLETE
+  CORRECTED
+}
+
+enum LeaveDurationType {
+  FULL_DAY
+  HALF_DAY_FIRST
+  HALF_DAY_SECOND
+}
+
+enum LeaveRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLATION_REQUESTED
+  CANCELLED
+}
+
+enum CorrectionType {
+  ATTENDANCE_CORRECTION
+  TIMESHEET_CORRECTION
+}
+
+enum ApprovalEntityType {
+  WEEKLY_TIMESHEET
+  LEAVE_REQUEST
+  ATTENDANCE_CORRECTION
+  TIMESHEET_CORRECTION
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  SUPERSEDED
+}
+
+enum BillingModel {
+  UNDECIDED
+  FIXED_PRICE
+  HOURLY
+  RETAINER
+  MILESTONE
+}
+
+enum ExpenseStatus {
+  RECORDED
+  APPROVED
+  REIMBURSED
+  REJECTED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+// ============================================================================
+// IDENTITY & ACCESS MANAGEMENT
+// ============================================================================
+
+model User {
+  id                  String     @id @default(uuid()) @db.Uuid
+  email               String     @unique @db.VarChar(255)
+  passwordHash        String     @map("password_hash")
+  status              UserStatus @default(ACTIVE)
+  failedLoginAttempts Int        @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime?  @map("locked_until") @db.Timestamptz
+  mustChangePassword  Boolean    @default(true) @map("must_change_password")
+  lastLoginAt         DateTime?  @map("last_login_at") @db.Timestamptz
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  userRoles           UserRole[]           @relation("UserAssignedRoles")
+  assignedRolesByMe   UserRole[]           @relation("RoleAssignedBy")
+  sessions            Session[]
+  mfaConfiguration    MfaConfiguration?
+  passwordResetTokens PasswordResetToken[]
+  employee            Employee?
+  uploadedDocs        EmployeeDocument[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  updatedSettings     CompanySetting[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(50)
+  name        String   @db.VarChar(100)
+  description String?
+  isSystem    Boolean  @default(true) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(uuid()) @db.Uuid
+  key         String  @unique @db.VarChar(100)
+  module      String  @db.VarChar(50)
+  description String?
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  assignedById String?  @map("assigned_by_id") @db.Uuid
+  assignedAt   DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+
+  user       User  @relation("UserAssignedRoles", fields: [userId], references: [id], onDelete: Cascade)
+  role       Role  @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  assignedBy User? @relation("RoleAssignedBy", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+model Session {
+  id            String           @id @default(uuid()) @db.Uuid
+  userId        String           @map("user_id") @db.Uuid
+  tokenHash     String           @unique @map("token_hash") @db.Char(64)
+  authState     SessionAuthState @map("auth_state")
+  ipAddress     String?          @map("ip_address") @db.VarChar(45)
+  userAgent     String?          @map("user_agent")
+  expiresAt     DateTime         @map("expires_at") @db.Timestamptz
+  lastActiveAt  DateTime         @map("last_active_at") @db.Timestamptz
+  revokedAt     DateTime?        @map("revoked_at") @db.Timestamptz
+  revokedReason String?          @map("revoked_reason") @db.VarChar(100)
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
+  @@map("sessions")
+}
+
+model MfaConfiguration {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @unique @map("user_id") @db.Uuid
+  totpSecretEncrypted String    @map("totp_secret_encrypted")
+  isEnabled           Boolean   @default(false) @map("is_enabled")
+  verifiedAt          DateTime? @map("verified_at") @db.Timestamptz
+  recoveryCodesHash   Json      @default("[]") @map("recovery_codes_hash")
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mfa_configurations")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  usedAt    DateTime? @map("used_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+// ============================================================================
+// ORGANIZATION & EMPLOYEE MANAGEMENT
+// ============================================================================
+
+model Department {
+  id             String   @id @default(uuid()) @db.Uuid
+  code           String   @unique @db.VarChar(30)
+  name           String   @unique @db.VarChar(100)
+  headEmployeeId String?  @map("head_employee_id") @db.Uuid
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  headEmployee Employee?  @relation("DepartmentHead", fields: [headEmployeeId], references: [id], onDelete: SetNull)
+  employees    Employee[] @relation("DepartmentEmployees")
+
+  @@map("departments")
+}
+
+model Designation {
+  id       String  @id @default(uuid()) @db.Uuid
+  title    String  @unique @db.VarChar(100)
+  level    Int?
+  isActive Boolean @default(true) @map("is_active")
+
+  employees Employee[]
+
+  @@map("designations")
+}
+
+model Employee {
+  id                 String           @id @default(uuid()) @db.Uuid
+  userId             String?          @unique @map("user_id") @db.Uuid
+  employeeCode       String           @unique @map("employee_code") @db.VarChar(30)
+  fullName           String           @map("full_name") @db.VarChar(150)
+  workEmail          String           @unique @map("work_email") @db.VarChar(255)
+  personalEmail      String?          @map("personal_email") @db.VarChar(255)
+  phone              String?          @db.VarChar(30)
+  departmentId       String?          @map("department_id") @db.Uuid
+  designationId      String?          @map("designation_id") @db.Uuid
+  reportingManagerId String?          @map("reporting_manager_id") @db.Uuid
+  joiningDate        DateTime         @map("joining_date") @db.Date
+  exitDate           DateTime?        @map("exit_date") @db.Date
+  employmentType     EmploymentType   @map("employment_type")
+  employmentStatus   EmploymentStatus @default(ACTIVE) @map("employment_status")
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  user             User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  department       Department?  @relation("DepartmentEmployees", fields: [departmentId], references: [id], onDelete: Restrict)
+  headedDepts      Department[] @relation("DepartmentHead")
+  designation      Designation? @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  reportingManager Employee?    @relation("ManagerHierarchy", fields: [reportingManagerId], references: [id], onDelete: SetNull)
+  subordinates     Employee[]   @relation("ManagerHierarchy")
+
+  contracts            EmploymentContract[]
+  documents            EmployeeDocument[]
+  ownedClients         Client[]
+  ownedLeads           Lead[]
+  recordedInteractions Interaction[]
+  managedProjects      Project[]
+  projectMemberships   ProjectMember[]
+  uploadedProjectDocs  ProjectDocument[]
+  createdTasks         Task[]
+  taskAssignments      TaskAssignment[]     @relation("TaskAssignee")
+  assignedTasksByMe    TaskAssignment[]     @relation("TaskAssigner")
+  taskComments         TaskComment[]
+  taskAttachments      TaskAttachment[]
+  taskStatusChanges    TaskStatusHistory[]
+  timesheetSubmissions TimesheetSubmission[]
+  workLogs             WorkLog[]
+  timeSessions         TimeSession[]
+  attendanceRecords    AttendanceRecord[]
+  leaveRequests        LeaveRequest[]
+  correctionsSubject   CorrectionRequest[]  @relation("CorrectionSubject")
+  correctionsRequested CorrectionRequest[]  @relation("CorrectionRequester")
+  approvalsRequested   Approval[]           @relation("ApprovalRequester")
+  approvalsAssigned    Approval[]           @relation("ApprovalAssigned")
+  approvalsDecided     Approval[]           @relation("ApprovalDecider")
+  incurredExpenses     Expense[]
+
+  @@index([departmentId])
+  @@index([reportingManagerId])
+  @@index([employmentStatus])
+  @@map("employees")
+}
+
+model EmploymentContract {
+  id                   String         @id @default(uuid()) @db.Uuid
+  employeeId           String         @map("employee_id") @db.Uuid
+  contractType         EmploymentType @map("contract_type")
+  title                String         @db.VarChar(150)
+  startDate            DateTime       @map("start_date") @db.Date
+  endDate              DateTime?      @map("end_date") @db.Date
+  termsSummary         String?        @map("terms_summary")
+  compensationAmount   Decimal?       @map("compensation_amount") @db.Decimal(14, 2)
+  compensationCurrency String         @default("INR") @map("compensation_currency") @db.Char(3)
+  compensationCycle    String?        @map("compensation_cycle") @db.VarChar(20)
+  status               ContractStatus @default(ACTIVE)
+  documentStorageKey   String?        @map("document_storage_key")
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@map("employment_contracts")
+}
+
+model EmployeeDocument {
+  id           String   @id @default(uuid()) @db.Uuid
+  employeeId   String   @map("employee_id") @db.Uuid
+  category     String   @db.VarChar(50)
+  fileName     String   @map("file_name") @db.VarChar(255)
+  mimeType     String   @map("mime_type") @db.VarChar(100)
+  sizeBytes    BigInt   @map("size_bytes")
+  storageKey   String   @unique @map("storage_key")
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  uploadedBy User     @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@map("employee_documents")
+}
+
+// ============================================================================
+// CLIENT RELATIONSHIP MANAGEMENT (CRM)
+// ============================================================================
+
+model Client {
+  id             String       @id @default(uuid()) @db.Uuid
+  clientCode     String       @unique @map("client_code") @db.VarChar(30)
+  name           String       @db.VarChar(200)
+  industry       String?      @db.VarChar(100)
+  website        String?      @db.VarChar(255)
+  address        String?
+  status         ClientStatus @default(PROSPECT)
+  accountOwnerId String?      @map("account_owner_id") @db.Uuid
+  notes          String?
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  accountOwner   Employee?       @relation(fields: [accountOwnerId], references: [id], onDelete: SetNull)
+  contacts       ClientContact[]
+  convertedLeads Lead[]
+  interactions   Interaction[]
+  projects       Project[]
+  quotations     Quotation[]
+  invoices       Invoice[]
+
+  @@map("clients")
+}
+
+model ClientContact {
+  id        String   @id @default(uuid()) @db.Uuid
+  clientId  String   @map("client_id") @db.Uuid
+  fullName  String   @map("full_name") @db.VarChar(150)
+  roleTitle String?  @map("role_title") @db.VarChar(100)
+  email     String?  @db.VarChar(255)
+  phone     String?  @db.VarChar(30)
+  isPrimary Boolean  @default(false) @map("is_primary")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  client       Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  interactions Interaction[]
+
+  @@map("client_contacts")
+}
+
+model Lead {
+  id                  String    @id @default(uuid()) @db.Uuid
+  title               String    @db.VarChar(200)
+  companyName         String    @map("company_name") @db.VarChar(200)
+  contactName         String?   @map("contact_name") @db.VarChar(150)
+  contactEmail        String?   @map("contact_email") @db.VarChar(255)
+  contactPhone        String?   @map("contact_phone") @db.VarChar(30)
+  source              String?   @db.VarChar(80)
+  stage               LeadStage @default(NEW)
+  estimatedValue      Decimal?  @map("estimated_value") @db.Decimal(14, 2)
+  currency            String    @default("INR") @db.Char(3)
+  ownerId             String?   @map("owner_id") @db.Uuid
+  convertedClientId   String?   @map("converted_client_id") @db.Uuid
+  lostReason          String?   @map("lost_reason")
+  requirementsSummary String?   @map("requirements_summary")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  owner           Employee?     @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  convertedClient Client?       @relation(fields: [convertedClientId], references: [id], onDelete: SetNull)
+  interactions    Interaction[]
+  quotations      Quotation[]
+
+  @@map("leads")
+}
+
+model Interaction {
+  id                String          @id @default(uuid()) @db.Uuid
+  clientId          String?         @map("client_id") @db.Uuid
+  leadId            String?         @map("lead_id") @db.Uuid
+  clientContactId   String?         @map("client_contact_id") @db.Uuid
+  type              InteractionType
+  subject           String          @db.VarChar(200)
+  summary           String
+  occurredAt        DateTime        @map("occurred_at") @db.Timestamptz
+  followUpAt        DateTime?       @map("follow_up_at") @db.Timestamptz
+  followUpCompleted Boolean         @default(false) @map("follow_up_completed")
+  recordedById      String          @map("recorded_by_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+
+  client        Client?        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  lead          Lead?          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  clientContact ClientContact? @relation(fields: [clientContactId], references: [id], onDelete: SetNull)
+  recordedBy    Employee       @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@map("interactions")
+}
+
+// ============================================================================
+// PROJECT MANAGEMENT
+// ============================================================================
+
+model Project {
+  id                String        @id @default(uuid()) @db.Uuid
+  projectCode       String        @unique @map("project_code") @db.VarChar(30)
+  name              String        @db.VarChar(200)
+  description       String?
+  clientId          String?       @map("client_id") @db.Uuid
+  projectManagerId  String        @map("project_manager_id") @db.Uuid
+  status            ProjectStatus @default(DRAFT)
+  startDate         DateTime?     @map("start_date") @db.Date
+  deadline          DateTime?     @db.Date
+  estimatedHours    Decimal?      @map("estimated_hours") @db.Decimal(10, 2)
+  isBillableDefault Boolean       @default(true) @map("is_billable_default")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  client         Client?               @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  projectManager Employee              @relation(fields: [projectManagerId], references: [id], onDelete: Restrict)
+  members        ProjectMember[]
+  milestones     Milestone[]
+  deliverables   Deliverable[]
+  documents      ProjectDocument[]
+  tasks          Task[]
+  workLogs       WorkLog[]
+  billingConfig  BillingConfiguration?
+  budget         ProjectBudget?
+  expenses       Expense[]
+  quotations     Quotation[]
+  invoices       Invoice[]
+
+  @@map("projects")
+}
+
+model ProjectMember {
+  id                String    @id @default(uuid()) @db.Uuid
+  projectId         String    @map("project_id") @db.Uuid
+  employeeId        String    @map("employee_id") @db.Uuid
+  projectRole       String    @default("MEMBER") @map("project_role") @db.VarChar(80)
+  allocationPercent Int?      @map("allocation_percent")
+  assignedAt        DateTime  @map("assigned_at") @db.Date
+  removedAt         DateTime? @map("removed_at") @db.Date
+  isActive          Boolean   @default(true) @map("is_active")
+
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@map("project_members")
+}
+
+model Milestone {
+  id          String          @id @default(uuid()) @db.Uuid
+  projectId   String          @map("project_id") @db.Uuid
+  title       String          @db.VarChar(200)
+  description String?
+  dueDate     DateTime?       @map("due_date") @db.Date
+  status      MilestoneStatus @default(PLANNED)
+  completedAt DateTime?       @map("completed_at") @db.Timestamptz
+  sortOrder   Int             @default(0) @map("sort_order")
+
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  deliverables Deliverable[]
+  tasks        Task[]
+
+  @@map("milestones")
+}
+
+model Deliverable {
+  id          String            @id @default(uuid()) @db.Uuid
+  projectId   String            @map("project_id") @db.Uuid
+  milestoneId String?           @map("milestone_id") @db.Uuid
+  title       String            @db.VarChar(200)
+  description String?
+  dueDate     DateTime?         @map("due_date") @db.Date
+  status      DeliverableStatus @default(PENDING)
+  acceptedAt  DateTime?         @map("accepted_at") @db.Timestamptz
+
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+
+  @@map("deliverables")
+}
+
+model ProjectDocument {
+  id           String   @id @default(uuid()) @db.Uuid
+  projectId    String   @map("project_id") @db.Uuid
+  title        String   @db.VarChar(200)
+  docType      String   @map("doc_type") @db.VarChar(50)
+  externalUrl  String?  @map("external_url")
+  storageKey   String?  @map("storage_key")
+  mimeType     String?  @map("mime_type") @db.VarChar(100)
+  sizeBytes    BigInt?  @map("size_bytes")
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedBy Employee @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@map("project_documents")
+}
+
+// ============================================================================
+// TASK MANAGEMENT
+// ============================================================================
+
+model Task {
+  id             String       @id @default(uuid()) @db.Uuid
+  taskCode       String       @unique @map("task_code") @db.VarChar(30)
+  projectId      String       @map("project_id") @db.Uuid
+  milestoneId    String?      @map("milestone_id") @db.Uuid
+  parentTaskId   String?      @map("parent_task_id") @db.Uuid
+  title          String       @db.VarChar(250)
+  description    String?
+  priority       TaskPriority @default(MEDIUM)
+  status         TaskStatus   @default(TODO)
+  startDate      DateTime?    @map("start_date") @db.Date
+  dueDate        DateTime?    @map("due_date") @db.Date
+  estimatedHours Decimal?     @map("estimated_hours") @db.Decimal(8, 2)
+  boardPosition  Int          @default(0) @map("board_position")
+  createdById    String       @map("created_by_id") @db.Uuid
+  completedAt    DateTime?    @map("completed_at") @db.Timestamptz
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  project       Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  milestone     Milestone?          @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+  parentTask    Task?               @relation("Subtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks      Task[]              @relation("Subtasks")
+  createdBy     Employee            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  assignments   TaskAssignment[]
+  dependencies  TaskDependency[]    @relation("BlockedTask")
+  dependents    TaskDependency[]    @relation("BlockingTask")
+  comments      TaskComment[]
+  attachments   TaskAttachment[]
+  statusHistory TaskStatusHistory[]
+  workLogs      WorkLog[]
+
+  @@index([projectId, status, boardPosition])
+  @@index([dueDate])
+  @@map("tasks")
+}
+
+model TaskAssignment {
+  taskId       String   @map("task_id") @db.Uuid
+  employeeId   String   @map("employee_id") @db.Uuid
+  assignedById String?  @map("assigned_by_id") @db.Uuid
+  assignedAt   DateTime @default(now()) @map("assigned_at") @db.Timestamptz
+
+  task       Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  employee   Employee  @relation("TaskAssignee", fields: [employeeId], references: [id], onDelete: Restrict)
+  assignedBy Employee? @relation("TaskAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@id([taskId, employeeId])
+  @@index([employeeId, taskId])
+  @@map("task_assignments")
+}
+
+model TaskDependency {
+  taskId          String @map("task_id") @db.Uuid
+  dependsOnTaskId String @map("depends_on_task_id") @db.Uuid
+  dependencyType  String @default("BLOCKS") @map("dependency_type") @db.VarChar(30)
+
+  task          Task @relation("BlockedTask", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOnTask Task @relation("BlockingTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, dependsOnTaskId])
+  @@map("task_dependencies")
+}
+
+model TaskComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @map("task_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  task   Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author Employee @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@map("task_comments")
+}
+
+model TaskAttachment {
+  id           String   @id @default(uuid()) @db.Uuid
+  taskId       String   @map("task_id") @db.Uuid
+  fileName     String   @map("file_name") @db.VarChar(255)
+  mimeType     String   @map("mime_type") @db.VarChar(100)
+  sizeBytes    BigInt   @map("size_bytes")
+  storageKey   String   @unique @map("storage_key")
+  uploadedById String   @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  uploadedBy Employee @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@map("task_attachments")
+}
+
+model TaskStatusHistory {
+  id          String      @id @default(uuid()) @db.Uuid
+  taskId      String      @map("task_id") @db.Uuid
+  fromStatus  TaskStatus? @map("from_status")
+  toStatus    TaskStatus  @map("to_status")
+  changedById String      @map("changed_by_id") @db.Uuid
+  comment     String?
+  changedAt   DateTime    @default(now()) @map("changed_at") @db.Timestamptz
+
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  changedBy Employee @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@map("task_status_history")
+}
+
+// ============================================================================
+// TIMESHEETS & TIME TRACKING
+// ============================================================================
+
+model TimesheetSubmission {
+  id              String          @id @default(uuid()) @db.Uuid
+  employeeId      String          @map("employee_id") @db.Uuid
+  weekStartDate   DateTime        @map("week_start_date") @db.Date
+  weekEndDate     DateTime        @map("week_end_date") @db.Date
+  totalSeconds    Int             @default(0) @map("total_seconds")
+  billableSeconds Int             @default(0) @map("billable_seconds")
+  status          TimesheetStatus @default(DRAFT)
+  submittedAt     DateTime?       @map("submitted_at") @db.Timestamptz
+  lockedAt        DateTime?       @map("locked_at") @db.Timestamptz
+  reviewerComment String?         @map("reviewer_comment")
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  employee           Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  workLogs           WorkLog[]
+  correctionRequests CorrectionRequest[]
+  approvals          Approval[]
+
+  @@unique([employeeId, weekStartDate])
+  @@map("timesheet_submissions")
+}
+
+model WorkLog {
+  id                    String           @id @default(uuid()) @db.Uuid
+  employeeId            String           @map("employee_id") @db.Uuid
+  projectId             String           @map("project_id") @db.Uuid
+  taskId                String?          @map("task_id") @db.Uuid
+  timesheetSubmissionId String?          @map("timesheet_submission_id") @db.Uuid
+  workDate              DateTime         @map("work_date") @db.Date
+  activityType          String           @map("activity_type") @db.VarChar(50)
+  description           String
+  comments              String?
+  isBillable            Boolean          @default(true) @map("is_billable")
+  entryMode             WorkLogEntryMode @map("entry_mode")
+  status                WorkLogStatus    @default(IN_PROGRESS)
+  totalSeconds          Int              @default(0) @map("total_seconds")
+  createdAt             DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  employee            Employee             @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  project             Project              @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task                Task?                @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  timesheetSubmission TimesheetSubmission? @relation(fields: [timesheetSubmissionId], references: [id], onDelete: SetNull)
+  timeSessions        TimeSession[]
+  correctionRequests  CorrectionRequest[]
+
+  @@index([employeeId, workDate])
+  @@index([projectId, workDate])
+  @@index([timesheetSubmissionId])
+  @@map("work_logs")
+}
+
+model TimeSession {
+  id              String    @id @default(uuid()) @db.Uuid
+  workLogId       String    @map("work_log_id") @db.Uuid
+  employeeId      String    @map("employee_id") @db.Uuid
+  startedAt       DateTime  @map("started_at") @db.Timestamptz
+  endedAt         DateTime? @map("ended_at") @db.Timestamptz
+  durationSeconds Int?      @map("duration_seconds")
+  source          String    @default("TIMER") @db.VarChar(20)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  workLog  WorkLog  @relation(fields: [workLogId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@index([employeeId, endedAt])
+  @@map("time_sessions")
+}
+
+// ============================================================================
+// OFFICE ATTENDANCE
+// ============================================================================
+
+model AttendanceRecord {
+  id                 String           @id @default(uuid()) @db.Uuid
+  employeeId         String           @map("employee_id") @db.Uuid
+  attendanceDate     DateTime         @map("attendance_date") @db.Date
+  status             AttendanceStatus
+  isIncomplete       Boolean          @default(false) @map("is_incomplete")
+  totalOfficeSeconds Int              @default(0) @map("total_office_seconds")
+  totalBreakSeconds  Int              @default(0) @map("total_break_seconds")
+  netOfficeSeconds   Int              @default(0) @map("net_office_seconds")
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  employee           Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  sessions           AttendanceSession[]
+  correctionRequests CorrectionRequest[]
+
+  @@unique([employeeId, attendanceDate])
+  @@index([attendanceDate, isIncomplete])
+  @@map("attendance_records")
+}
+
+model AttendanceSession {
+  id                  String    @id @default(uuid()) @db.Uuid
+  attendanceRecordId  String    @map("attendance_record_id") @db.Uuid
+  originalCheckInAt   DateTime  @map("original_check_in_at") @db.Timestamptz
+  originalCheckOutAt  DateTime? @map("original_check_out_at") @db.Timestamptz
+  effectiveCheckInAt  DateTime  @map("effective_check_in_at") @db.Timestamptz
+  effectiveCheckOutAt DateTime? @map("effective_check_out_at") @db.Timestamptz
+  isCorrected         Boolean   @default(false) @map("is_corrected")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  attendanceRecord AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  breakSessions    BreakSession[]
+
+  @@map("attendance_sessions")
+}
+
+model BreakSession {
+  id                  String    @id @default(uuid()) @db.Uuid
+  attendanceSessionId String    @map("attendance_session_id") @db.Uuid
+  originalStartedAt   DateTime  @map("original_started_at") @db.Timestamptz
+  originalEndedAt     DateTime? @map("original_ended_at") @db.Timestamptz
+  effectiveStartedAt  DateTime  @map("effective_started_at") @db.Timestamptz
+  effectiveEndedAt    DateTime? @map("effective_ended_at") @db.Timestamptz
+  durationSeconds     Int?      @map("duration_seconds")
+  isCorrected         Boolean   @default(false) @map("is_corrected")
+
+  attendanceSession AttendanceSession @relation(fields: [attendanceSessionId], references: [id], onDelete: Cascade)
+
+  @@map("break_sessions")
+}
+
+// ============================================================================
+// LEAVE & HOLIDAY MANAGEMENT
+// ============================================================================
+
+model LeaveType {
+  id       String  @id @default(uuid()) @db.Uuid
+  code     String  @unique @db.VarChar(30)
+  name     String  @db.VarChar(80)
+  isActive Boolean @default(true) @map("is_active")
+
+  leaveRequests LeaveRequest[]
+
+  @@map("leave_types")
+}
+
+model LeaveRequest {
+  id                 String             @id @default(uuid()) @db.Uuid
+  employeeId         String             @map("employee_id") @db.Uuid
+  leaveTypeId        String             @map("leave_type_id") @db.Uuid
+  startDate          DateTime           @map("start_date") @db.Date
+  endDate            DateTime           @map("end_date") @db.Date
+  durationType       LeaveDurationType  @default(FULL_DAY) @map("duration_type")
+  totalDays          Decimal            @map("total_days") @db.Decimal(4, 1)
+  reason             String
+  status             LeaveRequestStatus @default(PENDING)
+  rejectionComment   String?            @map("rejection_comment")
+  cancellationReason String?            @map("cancellation_reason")
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  employee  Employee   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  leaveType LeaveType  @relation(fields: [leaveTypeId], references: [id], onDelete: Restrict)
+  approvals Approval[]
+
+  @@map("leave_requests")
+}
+
+model Holiday {
+  id          String   @id @default(uuid()) @db.Uuid
+  holidayDate DateTime @unique @map("holiday_date") @db.Date
+  name        String   @db.VarChar(150)
+  isOptional  Boolean  @default(false) @map("is_optional")
+  year        Int
+
+  @@index([year])
+  @@map("holidays")
+}
+
+// ============================================================================
+// CENTRALIZED APPROVALS & CORRECTIONS
+// ============================================================================
+
+model CorrectionRequest {
+  id                    String         @id @default(uuid()) @db.Uuid
+  correctionType        CorrectionType @map("correction_type")
+  employeeId            String         @map("employee_id") @db.Uuid
+  requestedById         String         @map("requested_by_id") @db.Uuid
+  attendanceRecordId    String?        @map("attendance_record_id") @db.Uuid
+  timesheetSubmissionId String?        @map("timesheet_submission_id") @db.Uuid
+  workLogId             String?        @map("work_log_id") @db.Uuid
+  originalPayload       Json           @map("original_payload")
+  proposedPayload       Json           @map("proposed_payload")
+  reason                String
+  status                ApprovalStatus @default(PENDING)
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz
+
+  employee            Employee             @relation("CorrectionSubject", fields: [employeeId], references: [id], onDelete: Restrict)
+  requestedBy         Employee             @relation("CorrectionRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  attendanceRecord    AttendanceRecord?    @relation(fields: [attendanceRecordId], references: [id], onDelete: Restrict)
+  timesheetSubmission TimesheetSubmission? @relation(fields: [timesheetSubmissionId], references: [id], onDelete: Restrict)
+  workLog             WorkLog?             @relation(fields: [workLogId], references: [id], onDelete: Restrict)
+  approvals           Approval[]
+
+  @@map("correction_requests")
+}
+
+model Approval {
+  id                    String             @id @default(uuid()) @db.Uuid
+  entityType            ApprovalEntityType @map("entity_type")
+  timesheetSubmissionId String?            @map("timesheet_submission_id") @db.Uuid
+  leaveRequestId        String?            @map("leave_request_id") @db.Uuid
+  correctionRequestId   String?            @map("correction_request_id") @db.Uuid
+  requesterEmployeeId   String             @map("requester_employee_id") @db.Uuid
+  assignedApproverId    String             @map("assigned_approver_id") @db.Uuid
+  decidedById           String?            @map("decided_by_id") @db.Uuid
+  decision              ApprovalStatus     @default(PENDING)
+  comment               String?
+  decidedAt             DateTime?          @map("decided_at") @db.Timestamptz
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz
+
+  timesheetSubmission TimesheetSubmission? @relation(fields: [timesheetSubmissionId], references: [id], onDelete: Cascade)
+  leaveRequest        LeaveRequest?        @relation(fields: [leaveRequestId], references: [id], onDelete: Cascade)
+  correctionRequest   CorrectionRequest?   @relation(fields: [correctionRequestId], references: [id], onDelete: Cascade)
+  requesterEmployee   Employee             @relation("ApprovalRequester", fields: [requesterEmployeeId], references: [id], onDelete: Restrict)
+  assignedApprover    Employee             @relation("ApprovalAssigned", fields: [assignedApproverId], references: [id], onDelete: Restrict)
+  decidedBy           Employee?            @relation("ApprovalDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@index([assignedApproverId, decision])
+  @@index([entityType, decision])
+  @@map("approvals")
+}
+
+// ============================================================================
+// FINANCE FOUNDATION
+// ============================================================================
+
+model BillingConfiguration {
+  id                 String       @id @default(uuid()) @db.Uuid
+  projectId          String?      @unique @map("project_id") @db.Uuid
+  billingModel       BillingModel @default(UNDECIDED) @map("billing_model")
+  currency           String       @default("INR") @db.Char(3)
+  defaultHourlyRate  Decimal?     @map("default_hourly_rate") @db.Decimal(12, 2)
+  fixedContractValue Decimal?     @map("fixed_contract_value") @db.Decimal(14, 2)
+  taxConfig          Json?        @map("tax_config")
+  notes              String?
+  updatedAt          DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("billing_configurations")
+}
+
+model ProjectBudget {
+  id                String   @id @default(uuid()) @db.Uuid
+  projectId         String   @unique @map("project_id") @db.Uuid
+  budgetedHours     Decimal? @map("budgeted_hours") @db.Decimal(10, 2)
+  budgetedAmount    Decimal? @map("budgeted_amount") @db.Decimal(14, 2)
+  currency          String   @default("INR") @db.Char(3)
+  alertThresholdPct Int      @default(80) @map("alert_threshold_pct")
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_budgets")
+}
+
+model Expense {
+  id                String        @id @default(uuid()) @db.Uuid
+  projectId         String?       @map("project_id") @db.Uuid
+  incurredById      String        @map("incurred_by_id") @db.Uuid
+  category          String        @db.VarChar(60)
+  description       String
+  amount            Decimal       @db.Decimal(14, 2)
+  currency          String        @default("INR") @db.Char(3)
+  expenseDate       DateTime      @map("expense_date") @db.Date
+  receiptStorageKey String?       @map("receipt_storage_key")
+  isBillable        Boolean       @default(false) @map("is_billable")
+  status            ExpenseStatus @default(RECORDED)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  project    Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  incurredBy Employee @relation(fields: [incurredById], references: [id], onDelete: Restrict)
+
+  @@map("expenses")
+}
+
+model Quotation {
+  id              String    @id @default(uuid()) @db.Uuid
+  quotationNumber String    @unique @map("quotation_number") @db.VarChar(50)
+  clientId        String    @map("client_id") @db.Uuid
+  leadId          String?   @map("lead_id") @db.Uuid
+  projectId       String?   @map("project_id") @db.Uuid
+  title           String    @db.VarChar(200)
+  currency        String    @default("INR") @db.Char(3)
+  totalAmount     Decimal   @map("total_amount") @db.Decimal(14, 2)
+  lineItems       Json      @default("[]") @map("line_items")
+  status          String    @default("DRAFT") @db.VarChar(30)
+  validUntil      DateTime? @map("valid_until") @db.Date
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  client   Client    @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  lead     Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  project  Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  invoices Invoice[]
+
+  @@map("quotations")
+}
+
+model Invoice {
+  id             String        @id @default(uuid()) @db.Uuid
+  invoiceNumber  String        @unique @map("invoice_number") @db.VarChar(50)
+  clientId       String        @map("client_id") @db.Uuid
+  projectId      String?       @map("project_id") @db.Uuid
+  quotationId    String?       @map("quotation_id") @db.Uuid
+  issueDate      DateTime?     @map("issue_date") @db.Date
+  dueDate        DateTime?     @map("due_date") @db.Date
+  currency       String        @default("INR") @db.Char(3)
+  subtotalAmount Decimal       @default(0) @map("subtotal_amount") @db.Decimal(14, 2)
+  taxAmount      Decimal       @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  totalAmount    Decimal       @default(0) @map("total_amount") @db.Decimal(14, 2)
+  lineItems      Json          @default("[]") @map("line_items")
+  status         InvoiceStatus @default(DRAFT)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  client    Client     @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  project   Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  quotation Quotation? @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  payments  Payment[]
+
+  @@map("invoices")
+}
+
+model Payment {
+  id              String   @id @default(uuid()) @db.Uuid
+  invoiceId       String   @map("invoice_id") @db.Uuid
+  amount          Decimal  @db.Decimal(14, 2)
+  currency        String   @default("INR") @db.Char(3)
+  paymentDate     DateTime @map("payment_date") @db.Date
+  paymentMethod   String?  @map("payment_method") @db.VarChar(50)
+  referenceNumber String?  @map("reference_number") @db.VarChar(100)
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@map("payments")
+}
+
+// ============================================================================
+// SYSTEM, NOTIFICATIONS & AUDIT
+// ============================================================================
+
+model Notification {
+  id              String    @id @default(uuid()) @db.Uuid
+  recipientUserId String    @map("recipient_user_id") @db.Uuid
+  type            String    @db.VarChar(60)
+  title           String    @db.VarChar(200)
+  message         String
+  linkPath        String?   @map("link_path") @db.VarChar(255)
+  isRead          Boolean   @default(false) @map("is_read")
+  readAt          DateTime? @map("read_at") @db.Timestamptz
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  recipientUser User @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+
+  @@index([recipientUserId, isRead, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String   @db.VarChar(100)
+  entityType  String   @map("entity_type") @db.VarChar(80)
+  entityId    String?  @map("entity_id") @db.Uuid
+  beforeState Json?    @map("before_state")
+  afterState  Json?    @map("after_state")
+  ipAddress   String?  @map("ip_address") @db.VarChar(45)
+  userAgent   String?  @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+model CompanySetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique @db.VarChar(100)
+  value       Json
+  description String?
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("company_settings")
+}

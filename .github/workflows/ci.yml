@@ -1,0 +1,88 @@
+name: ICMS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Prisma Validate, Test & Build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: icms
+          POSTGRES_PASSWORD: icms_ci_password
+          POSTGRES_DB: icms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          DIRECT_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+        run: pnpm db:validate
+
+      - name: Generate Prisma client
+        run: pnpm db:generate
+
+      - name: Apply Prisma migrations to CI Postgres
+        env:
+          DATABASE_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          DIRECT_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+        run: pnpm --filter @icms/api db:migrate:deploy
+
+      - name: Seed CI test database
+        env:
+          DATABASE_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          DIRECT_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          SEED_DEV_DATA: 'true'
+        run: pnpm --filter @icms/api db:seed
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run tests
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          DIRECT_URL: postgresql://icms:icms_ci_password@localhost:5432/icms_test?schema=public
+          SESSION_SECRET: ci-test-session-secret-minimum-32-characters
+          MFA_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: pnpm test
+
+      - name: Build all packages and apps
+        run: pnpm build

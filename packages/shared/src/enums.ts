@@ -1,0 +1,206 @@
+export enum RoleCode {
+  SUPER_ADMIN = 'SUPER_ADMIN',
+  HR_ADMIN = 'HR_ADMIN',
+  PROJECT_MANAGER = 'PROJECT_MANAGER',
+  EMPLOYEE = 'EMPLOYEE',
+  FINANCE = 'FINANCE',
+}
+
+export enum UserStatus {
+  ACTIVE = 'ACTIVE',
+  LOCKED = 'LOCKED',
+  DISABLED = 'DISABLED',
+}
+
+export enum SessionAuthState {
+  PARTIAL_MFA = 'PARTIAL_MFA',
+  MFA_SETUP_REQUIRED = 'MFA_SETUP_REQUIRED',
+  AUTHENTICATED = 'AUTHENTICATED',
+}
+
+export enum EmploymentType {
+  FULL_TIME = 'FULL_TIME',
+  INTERN = 'INTERN',
+  FREELANCER = 'FREELANCER',
+}
+
+export enum EmploymentStatus {
+  ONBOARDING = 'ONBOARDING',
+  ACTIVE = 'ACTIVE',
+  ON_NOTICE = 'ON_NOTICE',
+  INACTIVE = 'INACTIVE',
+  TERMINATED = 'TERMINATED',
+}
+
+export enum ContractStatus {
+  DRAFT = 'DRAFT',
+  ACTIVE = 'ACTIVE',
+  EXPIRED = 'EXPIRED',
+  TERMINATED = 'TERMINATED',
+  SUPERSEDED = 'SUPERSEDED',
+}
+
+export enum ClientStatus {
+  PROSPECT = 'PROSPECT',
+  ACTIVE = 'ACTIVE',
+  ON_HOLD = 'ON_HOLD',
+  INACTIVE = 'INACTIVE',
+  CHURNED = 'CHURNED',
+}
+
+export enum LeadStage {
+  NEW = 'NEW',
+  CONTACTED = 'CONTACTED',
+  QUALIFIED = 'QUALIFIED',
+  PROPOSAL_SENT = 'PROPOSAL_SENT',
+  NEGOTIATION = 'NEGOTIATION',
+  WON = 'WON',
+  LOST = 'LOST',
+}
+
+export enum InteractionType {
+  CALL = 'CALL',
+  EMAIL = 'EMAIL',
+  MEETING = 'MEETING',
+  NOTE = 'NOTE',
+  PROPOSAL = 'PROPOSAL',
+}
+
+export enum ProjectStatus {
+  DRAFT = 'DRAFT',
+  PLANNED = 'PLANNED',
+  ACTIVE = 'ACTIVE',
+  ON_HOLD = 'ON_HOLD',
+  COMPLETED = 'COMPLETED',
+  CANCELLED = 'CANCELLED',
+  ARCHIVED = 'ARCHIVED',
+}
+
+export enum MilestoneStatus {
+  PLANNED = 'PLANNED',
+  IN_PROGRESS = 'IN_PROGRESS',
+  COMPLETED = 'COMPLETED',
+  DELAYED = 'DELAYED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum DeliverableStatus {
+  PENDING = 'PENDING',
+  IN_PROGRESS = 'IN_PROGRESS',
+  SUBMITTED = 'SUBMITTED',
+  ACCEPTED = 'ACCEPTED',
+  REJECTED = 'REJECTED',
+}
+
+export enum TaskPriority {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  URGENT = 'URGENT',
+}
+
+export enum TaskStatus {
+  BACKLOG = 'BACKLOG',
+  TODO = 'TODO',
+  IN_PROGRESS = 'IN_PROGRESS',
+  IN_REVIEW = 'IN_REVIEW',
+  BLOCKED = 'BLOCKED',
+  DONE = 'DONE',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum WorkLogEntryMode {
+  TIMER = 'TIMER',
+  MANUAL = 'MANUAL',
+}
+
+export enum WorkLogStatus {
+  IN_PROGRESS = 'IN_PROGRESS',
+  COMPLETED = 'COMPLETED',
+  SUBMITTED = 'SUBMITTED',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  LOCKED = 'LOCKED',
+}
+
+export enum TimesheetStatus {
+  DRAFT = 'DRAFT',
+  SUBMITTED = 'SUBMITTED',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  LOCKED = 'LOCKED',
+}
+
+export enum AttendanceStatus {
+  CHECKED_IN = 'CHECKED_IN',
+  ON_BREAK = 'ON_BREAK',
+  CHECKED_OUT = 'CHECKED_OUT',
+  INCOMPLETE = 'INCOMPLETE',
+  CORRECTED = 'CORRECTED',
+}
+
+export enum LeaveCategory {
+  CASUAL = 'CASUAL',
+  SICK = 'SICK',
+  PAID = 'PAID',
+  UNPAID = 'UNPAID',
+  EMERGENCY = 'EMERGENCY',
+  OTHER = 'OTHER',
+}
+
+export enum LeaveDurationType {
+  FULL_DAY = 'FULL_DAY',
+  HALF_DAY_FIRST = 'HALF_DAY_FIRST',
+  HALF_DAY_SECOND = 'HALF_DAY_SECOND',
+}
+
+export enum LeaveRequestStatus {
+  PENDING = 'PENDING',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  CANCELLATION_REQUESTED = 'CANCELLATION_REQUESTED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum CorrectionType {
+  ATTENDANCE_CORRECTION = 'ATTENDANCE_CORRECTION',
+  TIMESHEET_CORRECTION = 'TIMESHEET_CORRECTION',
+}
+
+export enum ApprovalEntityType {
+  WEEKLY_TIMESHEET = 'WEEKLY_TIMESHEET',
+  LEAVE_REQUEST = 'LEAVE_REQUEST',
+  ATTENDANCE_CORRECTION = 'ATTENDANCE_CORRECTION',
+  TIMESHEET_CORRECTION = 'TIMESHEET_CORRECTION',
+}
+
+export enum ApprovalStatus {
+  PENDING = 'PENDING',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  CANCELLED = 'CANCELLED',
+  SUPERSEDED = 'SUPERSEDED',
+}
+
+export enum BillingModel {
+  UNDECIDED = 'UNDECIDED',
+  FIXED_PRICE = 'FIXED_PRICE',
+  HOURLY = 'HOURLY',
+  RETAINER = 'RETAINER',
+  MILESTONE = 'MILESTONE',
+}
+
+export enum ExpenseStatus {
+  RECORDED = 'RECORDED',
+  APPROVED = 'APPROVED',
+  REIMBURSED = 'REIMBURSED',
+  REJECTED = 'REJECTED',
+}
+
+export enum InvoiceStatus {
+  DRAFT = 'DRAFT',
+  ISSUED = 'ISSUED',
+  PARTIALLY_PAID = 'PARTIALLY_PAID',
+  PAID = 'PAID',
+  VOID = 'VOID',
+}

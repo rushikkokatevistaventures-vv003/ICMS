@@ -1,0 +1,35 @@
+{
+  "name": "icms-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Integrated Company Management System (ICMS) - Modular Monolith",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --stream dev",
+    "dev:api": "pnpm --filter @icms/api dev",
+    "dev:web": "pnpm --filter @icms/web dev",
+    "build": "pnpm --filter @icms/shared build && pnpm --filter @icms/api build && pnpm --filter @icms/web build",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,json,md,css,yml,yaml}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,json,md,css,yml,yaml}\"",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @icms/shared test && pnpm --filter @icms/api test && pnpm --filter @icms/web test",
+    "db:validate": "pnpm --filter @icms/api db:validate",
+    "db:generate": "pnpm --filter @icms/api db:generate",
+    "db:migrate": "pnpm --filter @icms/api db:migrate"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "eslint-config-prettier": "^10.1.1",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1"
+  }
+}

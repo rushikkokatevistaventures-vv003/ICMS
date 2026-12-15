@@ -1,0 +1,65 @@
+import { MfaEnforcementMode, MfaPolicyConfig, RoleCode, UserStatus } from '@icms/shared';
+import { apiFetch } from '@/lib/api-client';
+
+export interface AdminUserItem {
+  id: string;
+  email: string;
+  status: UserStatus;
+  mustChangePassword: boolean;
+  lastLoginAt: string | null;
+  mfaEnabled: boolean;
+  employee: { id: string; employeeCode: string; fullName: string } | null;
+  roles: Array<{ id: string; code: RoleCode; name: string }>;
+}
+
+export interface RoleItem {
+  id: string;
+  code: RoleCode;
+  name: string;
+  description: string | null;
+  permissions: Array<{ id: string; key: string; module: string }>;
+}
+
+export interface AuditLogItem {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  ipAddress: string | null;
+  createdAt: string;
+  actorUser: { id: string; email: string } | null;
+}
+
+export interface MfaPolicyState extends MfaPolicyConfig {
+  source: 'COMPANY_SETTING' | 'ENVIRONMENT_DEFAULT';
+  environmentDefault: MfaPolicyConfig;
+  nodeEnv: string;
+}
+
+export const adminApi = {
+  getMfaPolicy: () => apiFetch<MfaPolicyState>('/admin/settings/mfa-policy'),
+  updateMfaPolicy: (payload: { mode: MfaEnforcementMode; mandatoryRoles: RoleCode[] }) =>
+    apiFetch<MfaPolicyState>('/admin/settings/mfa-policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listUsers: () => apiFetch<AdminUserItem[]>('/admin/users'),
+  listRoles: () => apiFetch<RoleItem[]>('/admin/roles'),
+  createUser: (payload: {
+    email: string;
+    temporaryPassword: string;
+    roleIds: string[];
+    employeeId?: string;
+  }) => apiFetch('/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUserStatus: (id: string, status: UserStatus) =>
+    apiFetch(`/admin/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  revokeUserSessions: (id: string) => apiFetch(`/admin/users/${id}/sessions`, { method: 'DELETE' }),
+  resetUserMfa: (id: string) =>
+    apiFetch<{
+      userId: string;
+      reset: boolean;
+      revokedSessions: number;
+      mfaSetupRequiredOnNextLogin: boolean;
+    }>(`/admin/users/${id}/mfa/reset`, { method: 'POST' }),
+  listAuditLogs: () => apiFetch<AuditLogItem[]>('/admin/audit-logs?limit=20'),
+};

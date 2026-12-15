@@ -20,6 +20,7 @@ export function SecuritySettingsPage() {
     manualKey: string;
   } | null>(null);
   const [mfaCode, setMfaCode] = React.useState('');
+  const [qrUnavailable, setQrUnavailable] = React.useState(false);
   const [disablePassword, setDisablePassword] = React.useState('');
   const [disableCode, setDisableCode] = React.useState('');
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null);
@@ -42,7 +43,10 @@ export function SecuritySettingsPage() {
 
   const setupMfaMutation = useMutation({
     mutationFn: () => authApi.setupMfa(),
-    onSuccess: (res) => setMfaSetup(res.data),
+    onSuccess: (res) => {
+      setQrUnavailable(false);
+      setMfaSetup(res.data);
+    },
   });
 
   const enableMfaMutation = useMutation({
@@ -217,11 +221,20 @@ export function SecuritySettingsPage() {
                   enableMfaMutation.mutate();
                 }}
               >
-                <img
-                  src={mfaSetup.qrCodeDataUrl}
-                  alt="MFA QR"
-                  className="h-36 w-36 border bg-white p-1"
-                />
+                {qrUnavailable ? (
+                  <p role="alert" className="text-sm text-amber-700">
+                    The QR code could not be displayed. Enter the setup key below in your
+                    authenticator app, or generate a fresh setup.
+                  </p>
+                ) : (
+                  <img
+                    src={mfaSetup.qrCodeDataUrl}
+                    alt="Authenticator app setup QR code"
+                    className="h-36 w-36 border bg-white p-1"
+                    onError={() => setQrUnavailable(true)}
+                  />
+                )}
+                <p className="text-xs text-muted-foreground">Manual setup key</p>
                 <code className="block break-all text-xs text-muted-foreground">
                   {mfaSetup.manualKey}
                 </code>
@@ -238,7 +251,10 @@ export function SecuritySettingsPage() {
               </form>
             ) : (
               <Button
-                onClick={() => setupMfaMutation.mutate()}
+                onClick={() => {
+                  setQrUnavailable(false);
+                  setupMfaMutation.mutate();
+                }}
                 disabled={setupMfaMutation.isPending}
               >
                 Enable Authenticator App MFA

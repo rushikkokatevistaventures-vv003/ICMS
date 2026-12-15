@@ -164,7 +164,7 @@ async function seedSystemMetadata() {
 
   const defaultMfaPolicy =
     process.env.NODE_ENV === 'production'
-      ? { mode: 'ROLE_BASED', mandatoryRoles: [RoleCode.SUPER_ADMIN, RoleCode.HR_ADMIN] }
+      ? { mode: 'OPTIONAL', mandatoryRoles: [] }
       : { mode: 'OPTIONAL', mandatoryRoles: [] };
 
   await prisma.companySetting.upsert({
@@ -173,7 +173,7 @@ async function seedSystemMetadata() {
     create: {
       key: 'security.mfa_policy',
       value: defaultMfaPolicy,
-      description: 'Company-wide MFA enforcement policy (OPTIONAL in dev, ROLE_BASED in prod)',
+      description: 'Company-wide MFA enforcement policy (OPTIONAL by default)',
     },
   });
 }

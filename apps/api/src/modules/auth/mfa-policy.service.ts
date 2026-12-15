@@ -13,7 +13,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 export interface ResolvedMfaPolicy extends MfaPolicyConfig {
-  source: 'COMPANY_SETTING' | 'ENVIRONMENT_DEFAULT';
+  source: 'COMPANY_SETTING' | 'ENVIRONMENT_OVERRIDE' | 'ENVIRONMENT_DEFAULT';
   environmentDefault: MfaPolicyConfig;
   nodeEnv: string;
 }
@@ -50,8 +50,8 @@ export class MfaPolicyService {
 
     return nodeEnv === 'production'
       ? {
-          ...DEFAULT_PRODUCTION_MFA_POLICY,
-          mandatoryRoles: [...DEFAULT_PRODUCTION_MFA_POLICY.mandatoryRoles],
+          mode: 'OPTIONAL',
+          mandatoryRoles: [],
         }
       : { ...DEFAULT_DEV_MFA_POLICY, mandatoryRoles: [...DEFAULT_DEV_MFA_POLICY.mandatoryRoles] };
   }
@@ -77,6 +77,16 @@ export class MfaPolicyService {
   async getEffectivePolicy(): Promise<ResolvedMfaPolicy> {
     const nodeEnv = this.config.get<string>('NODE_ENV', 'development');
     const environmentDefault = this.getEnvironmentDefaultPolicy();
+    const envOverride = this.config.get<string>('MFA_ENFORCEMENT_MODE');
+
+    if (envOverride) {
+      return {
+        ...environmentDefault,
+        source: 'ENVIRONMENT_OVERRIDE',
+        environmentDefault,
+        nodeEnv,
+      };
+    }
 
     const setting = await this.prisma.companySetting?.findUnique({
       where: { key: MFA_POLICY_SETTING_KEY },

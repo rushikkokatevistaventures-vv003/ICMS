@@ -2,7 +2,7 @@ services:
   - type: web
     name: icms-api
     runtime: node
-    plan: starter
+    plan: free
     healthCheckPath: /api/v1/health
     buildCommand: pnpm install --frozen-lockfile && pnpm --filter @icms/shared build && pnpm --filter @icms/api db:generate && pnpm --filter @icms/api build
     startCommand: pnpm --filter @icms/api db:migrate:deploy && pnpm --filter @icms/api start
@@ -26,7 +26,7 @@ services:
       - key: TOTP_WINDOW
         value: '2'
       - key: MFA_ENFORCEMENT_MODE
-        value: role_based
+        value: optional
       - key: MAIL_PROVIDER
         value: smtp
       - key: SMTP_PORT

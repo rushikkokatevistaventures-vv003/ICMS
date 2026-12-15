@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RoleCode, SessionAuthState } from '@icms/shared';
 import { authenticator } from 'otplib';
+import QRCode from 'qrcode';
 import { AuthContext } from '../../common/types/auth-context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -15,15 +16,18 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
   const FIXED_EPOCH_MS = Date.UTC(2026, 11, 14, 11, 0, 25); // :25s within 30s window
 
   let mfaStore: Record<string, unknown> | null = null;
+  const upsertedMfaSecrets: string[] = [];
   let companyMfaSetting: Record<string, unknown> | null = null;
   let sessionStore: Record<string, unknown> = {};
   const auditLogs: Array<Record<string, unknown>> = [];
   let nodeEnvValue = 'development';
+  let mfaEnforcementMode: string | undefined;
   let adminPasswordHash = '';
 
   const mockConfig = {
     get: jest.fn((key: string, fallback?: unknown) => {
       if (key === 'NODE_ENV') return nodeEnvValue;
+      if (key === 'MFA_ENFORCEMENT_MODE') return mfaEnforcementMode ?? fallback;
       if (key === 'MFA_ENCRYPTION_KEY') {
         return 'test-mfa-encryption-key-minimum-32-characters';
       }
@@ -81,7 +85,25 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
           mfaStore = mfaStore
             ? { ...mfaStore, ...update, updatedAt: now }
             : { id: 'mfa-pending-1', ...create, updatedAt: now };
+          upsertedMfaSecrets.push(mfaStore.totpSecretEncrypted as string);
           return mfaStore;
+        },
+      ),
+      deleteMany: jest.fn(
+        async ({
+          where,
+        }: {
+          where: { id: string; totpSecretEncrypted: string; isEnabled: boolean };
+        }) => {
+          if (
+            mfaStore?.id === where.id &&
+            mfaStore?.totpSecretEncrypted === where.totpSecretEncrypted &&
+            mfaStore?.isEnabled === where.isEnabled
+          ) {
+            mfaStore = null;
+            return { count: 1 };
+          }
+          return { count: 0 };
         },
       ),
       update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -128,8 +150,11 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
 
   beforeEach(() => {
     nodeEnvValue = 'development';
+    mfaEnforcementMode = undefined;
     companyMfaSetting = null;
     mfaStore = null;
+    upsertedMfaSecrets.length = 0;
+    (mockPrisma.mfaConfiguration.deleteMany as jest.Mock).mockClear();
     sessionStore = { id: 'sess-1', authState: SessionAuthState.MFA_SETUP_REQUIRED };
     auditLogs.length = 0;
     logMessages = [];
@@ -139,6 +164,9 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
       logMessages.push(String(msg));
     });
     jest.spyOn(Logger.prototype, 'warn').mockImplementation((msg: unknown) => {
+      logMessages.push(String(msg));
+    });
+    jest.spyOn(Logger.prototype, 'error').mockImplementation((msg: unknown) => {
       logMessages.push(String(msg));
     });
 
@@ -185,6 +213,126 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
     // Safe logs never contain the plaintext secret or otpauth URI
     expect(logMessages.join('\n')).not.toContain(DETERMINISTIC_TEST_SECRET);
     expect(logMessages.join('\n')).toContain('MFA_PENDING_SETUP_CREATED');
+  });
+
+  it('deletes only the exact pending setup when QR generation fails', async () => {
+    const qrSpy = jest
+      .spyOn(QRCode, 'toDataURL')
+      .mockImplementation(() => Promise.reject(new Error('private QR error')));
+
+    await expect(authService.setupMfa(authCtx)).rejects.toMatchObject({
+      response: {
+        code: 'MFA_QR_GENERATION_FAILED',
+        message: 'Could not generate the authenticator QR code. Please try setup again.',
+      },
+    });
+    expect(mockPrisma.mfaConfiguration.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'mfa-pending-1',
+        totpSecretEncrypted: upsertedMfaSecrets[0],
+        isEnabled: false,
+      },
+    });
+    expect(mfaStore).toBeNull();
+    expect(logMessages.join('\n')).not.toContain('private QR error');
+    qrSpy.mockRestore();
+  });
+
+  it('preserves an enabled enrollment when QR generation fails', async () => {
+    const qrSpy = jest.spyOn(QRCode, 'toDataURL').mockImplementation(async () => {
+      mfaStore = { ...mfaStore, isEnabled: true };
+      throw new Error('private QR error');
+    });
+
+    await expect(authService.setupMfa(authCtx)).rejects.toMatchObject({
+      response: { code: 'MFA_QR_GENERATION_FAILED' },
+    });
+
+    expect(mockPrisma.mfaConfiguration.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'mfa-pending-1',
+        totpSecretEncrypted: upsertedMfaSecrets[0],
+        isEnabled: false,
+      },
+    });
+    expect(mfaStore?.isEnabled).toBe(true);
+    qrSpy.mockRestore();
+  });
+
+  it('preserves a different enrollment secret when QR generation fails', async () => {
+    const qrSpy = jest.spyOn(QRCode, 'toDataURL').mockImplementation(async () => {
+      mfaStore = { ...mfaStore, totpSecretEncrypted: 'concurrent-enrollment-secret' };
+      throw new Error('private QR error');
+    });
+
+    await expect(authService.setupMfa(authCtx)).rejects.toMatchObject({
+      response: { code: 'MFA_QR_GENERATION_FAILED' },
+    });
+
+    expect(mfaStore?.totpSecretEncrypted).toBe('concurrent-enrollment-secret');
+    expect(mockPrisma.mfaConfiguration.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'mfa-pending-1',
+        totpSecretEncrypted: upsertedMfaSecrets[0],
+        isEnabled: false,
+      },
+    });
+    expect(logMessages.join('\n')).not.toContain('private QR error');
+    qrSpy.mockRestore();
+  });
+
+  it('cannot remove a successfully enabled concurrent enrollment after another setup QR fails', async () => {
+    const qrResults: Array<{
+      resolve: (dataUrl: string) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const qrSpy = jest.spyOn(QRCode, 'toDataURL').mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          qrResults.push({ resolve, reject });
+        }),
+    );
+    const secretSpy = jest
+      .spyOn(authenticator.clone().constructor.prototype, 'generateSecret')
+      .mockReturnValueOnce(DETERMINISTIC_TEST_SECRET)
+      .mockReturnValueOnce('KRUGS4ZANFZSAYJA');
+
+    const firstSetup = authService.setupMfa(authCtx);
+    const secondSetup = authService.setupMfa(authCtx);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(qrResults).toHaveLength(2);
+
+    qrResults[1]!.resolve('data:image/png;base64,second-enrollment');
+    const secondResult = await secondSetup;
+    expect(secondResult.manualKey).toBe('KRUGS4ZANFZSAYJA');
+
+    const validCode = authenticator
+      .clone({ epoch: FIXED_EPOCH_MS })
+      .generate(secondResult.manualKey);
+    await authService.enableMfa(authCtx, validCode, {
+      ipAddress: '127.0.0.1',
+      userAgent: 'jest',
+    });
+    expect(mfaStore?.isEnabled).toBe(true);
+
+    qrResults[0]!.reject(new Error('private QR error'));
+    await expect(firstSetup).rejects.toMatchObject({
+      response: { code: 'MFA_QR_GENERATION_FAILED' },
+    });
+
+    expect(mfaStore?.isEnabled).toBe(true);
+    expect(mfaStore?.totpSecretEncrypted).toBeTruthy();
+    expect(mockPrisma.mfaConfiguration.deleteMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.mfaConfiguration.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'mfa-pending-1',
+        totpSecretEncrypted: upsertedMfaSecrets[0],
+        isEnabled: false,
+      },
+    });
+    expect(logMessages.join('\n')).not.toContain('private QR error');
+    secretSpy.mockRestore();
+    qrSpy.mockRestore();
   });
 
   it('activates pending MFA once for a valid deterministic TOTP code and upgrades session', async () => {
@@ -291,16 +439,25 @@ describe('AuthService TOTP Enrollment & Verification (Deterministic Clock)', () 
     expect(devLoginEnabled.authState).toBe(SessionAuthState.PARTIAL_MFA);
     expect(devLoginEnabled.mfaRequiredByRole).toBe(false);
 
-    // 3. In production (NODE_ENV=production), SUPER_ADMIN and HR_ADMIN require MFA by default
+    // 3. Production defaults to optional, while explicit role_based remains available.
     mfaStore = null;
     nodeEnvValue = 'production';
     const prodLogin = await authService.login('dev-admin@icms.local', 'DevOnlyPass#2026!', {
       ipAddress: '127.0.0.1',
       userAgent: 'jest',
     });
-    expect(prodLogin.authState).toBe(SessionAuthState.MFA_SETUP_REQUIRED);
-    expect(prodLogin.mfaRequiredByRole).toBe(true);
-    expect(await mfaPolicyService.isMfaRequiredForUserRoles([RoleCode.HR_ADMIN])).toBe(true);
+    expect(prodLogin.authState).toBe(SessionAuthState.AUTHENTICATED);
+    expect(prodLogin.mfaRequiredByRole).toBe(false);
+    expect(await mfaPolicyService.isMfaRequiredForUserRoles([RoleCode.HR_ADMIN])).toBe(false);
     expect(await mfaPolicyService.isMfaRequiredForUserRoles([RoleCode.EMPLOYEE])).toBe(false);
+
+    companyMfaSetting = { value: { mode: 'ROLE_BASED', mandatoryRoles: [RoleCode.HR_ADMIN] } };
+    expect(await mfaPolicyService.isMfaRequiredForUserRoles([RoleCode.HR_ADMIN])).toBe(true);
+
+    // A validated deployment override takes precedence over the already-seeded company value.
+    mfaEnforcementMode = 'optional';
+    const overriddenPolicy = await mfaPolicyService.getEffectivePolicy();
+    expect(overriddenPolicy.source).toBe('ENVIRONMENT_OVERRIDE');
+    expect(await mfaPolicyService.isMfaRequiredForUserRoles([RoleCode.HR_ADMIN])).toBe(false);
   });
 });

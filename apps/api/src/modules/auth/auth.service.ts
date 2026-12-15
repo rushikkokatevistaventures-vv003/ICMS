@@ -405,7 +405,24 @@ export class AuthService {
     );
 
     const otpauthUrl = this.totp.keyuri(auth.email, 'ICMS', secret);
-    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl);
+    let qrCodeDataUrl: string;
+    try {
+      qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { type: 'image/png' });
+    } catch {
+      // Do not leave an enrollment secret active when its QR could not be delivered.
+      await this.prisma.mfaConfiguration.deleteMany({
+        where: {
+          id: pendingRecord.id,
+          totpSecretEncrypted: encrypted,
+          isEnabled: false,
+        },
+      });
+      this.logger.error(JSON.stringify({ event: 'MFA_QR_GENERATION_FAILED', userId: auth.userId }));
+      throw new InternalServerErrorException({
+        code: 'MFA_QR_GENERATION_FAILED',
+        message: 'Could not generate the authenticator QR code. Please try setup again.',
+      });
+    }
 
     return {
       otpauthUrl,

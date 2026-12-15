@@ -21,10 +21,12 @@ export function MfaChallengePage() {
     manualKey: string;
   } | null>(null);
   const [issuedRecoveryCodes, setIssuedRecoveryCodes] = React.useState<string[] | null>(null);
+  const [qrUnavailable, setQrUnavailable] = React.useState(false);
 
   const setupMutation = useMutation({
     mutationFn: () => authApi.setupMfa(),
     onSuccess: (res) => {
+      setQrUnavailable(false);
       setSetupPayload({
         qrCodeDataUrl: res.data.qrCodeDataUrl,
         manualKey: res.data.manualKey,
@@ -132,11 +134,20 @@ export function MfaChallengePage() {
                   }}
                 >
                   <div className="flex flex-col items-center gap-2 rounded-md border bg-white p-4">
-                    <img
-                      src={setupPayload.qrCodeDataUrl}
-                      alt="TOTP QR Code"
-                      className="h-44 w-44"
-                    />
+                    {qrUnavailable ? (
+                      <p role="alert" className="text-sm text-amber-700">
+                        The QR code could not be displayed. Enter the setup key below in your
+                        authenticator app.
+                      </p>
+                    ) : (
+                      <img
+                        src={setupPayload.qrCodeDataUrl}
+                        alt="Authenticator app setup QR code"
+                        className="h-44 w-44"
+                        onError={() => setQrUnavailable(true)}
+                      />
+                    )}
+                    <p className="text-xs text-muted-foreground">Manual setup key</p>
                     <code className="break-all text-xs text-muted-foreground">
                       {setupPayload.manualKey}
                     </code>

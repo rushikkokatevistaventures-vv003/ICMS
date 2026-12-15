@@ -18,6 +18,7 @@
     "db:reset-dev-mfa": "tsx prisma/reset-dev-mfa.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1190.0",
     "@icms/shared": "workspace:*",
     "@nestjs/common": "^11.0.12",
     "@nestjs/config": "^4.0.2",

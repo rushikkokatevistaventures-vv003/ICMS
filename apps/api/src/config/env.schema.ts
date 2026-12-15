@@ -55,6 +55,14 @@ export const envSchema = z
           message: 'Production DATABASE_URL must not point to localhost',
         });
       }
+      if (env.APP_ENV !== 'staging' && env.STORAGE_DRIVER !== 's3') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['STORAGE_DRIVER'],
+          message:
+            'Production STORAGE_DRIVER must be "s3" (Backblaze B2); ephemeral local storage is not permitted in production',
+        });
+      }
       if (env.SESSION_SECRET.includes('replace-with')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

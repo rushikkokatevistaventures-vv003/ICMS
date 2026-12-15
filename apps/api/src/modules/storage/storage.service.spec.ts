@@ -5,7 +5,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -102,5 +102,10 @@ describe('StorageService (local & Backblaze B2 S3 drivers)', () => {
     expect(delCmd).toBeInstanceOf(DeleteObjectCommand);
     expect(delCmd.input.Bucket).toBe('icms-company-files');
     expect(delCmd.input.Key).toBe(key);
+
+    sendSpy.mockRejectedValueOnce(
+      Object.assign(new Error('Upstream B2 503'), { name: 'ServiceUnavailable' }) as never,
+    );
+    await expect(svc.putObject(payload, '.pdf')).rejects.toThrow(ServiceUnavailableException);
   });
 });

@@ -49,6 +49,10 @@ services:
         fromDatabase:
           name: icms-postgres-staging
           property: connectionString
+      - key: DIRECT_URL
+        fromDatabase:
+          name: icms-postgres-staging
+          property: connectionString
       - key: STAGING_SEED_PASSWORD
         sync: false
       - key: CORS_ORIGIN

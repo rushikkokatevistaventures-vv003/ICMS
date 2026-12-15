@@ -2,7 +2,7 @@
 
 ## 1. Deployment Architecture
 
-ICMS is prepared for deployment strictly on **Render** (Backend API + Managed PostgreSQL) and **Netlify** (Frontend SPA):
+ICMS is prepared for deployment on **Render** (Backend API), **Prisma Postgres** (Managed PostgreSQL), and **Netlify** (Frontend SPA):
 
 1. **Frontend — Netlify Static Site ([netlify.toml](../netlify.toml)):**
    - Hosts the React + Vite SPA (`apps/web/dist`) on Netlify CDN over HTTPS.
@@ -12,12 +12,12 @@ ICMS is prepared for deployment strictly on **Render** (Backend API + Managed Po
    - Runs the NestJS modular monolith (`apps/api/dist/main.js`) bound to `0.0.0.0` using Render's injected `process.env.PORT`.
    - Exposes `GET /api/v1/health` (PostgreSQL-backed readiness check returning `200` or `503`) for Render health checks and `GET /api/v1/health/live` (`200`) for liveness checks.
    - Configured with `TRUST_PROXY=true`, `enableShutdownHooks()` for zero-downtime `SIGTERM` database disconnection, Helmet headers, Swagger disabled in `NODE_ENV=production`, and `ThrottlerGuard` rate limiting.
-3. **Database — Render Managed PostgreSQL ([render.yaml](../render.yaml)):**
-   - Private internal PostgreSQL connection injected via `DATABASE_URL`.
-   - Separate from local Docker Compose PostgreSQL (`docker-compose.yml`).
+3. **Database — Prisma Postgres ([render.yaml](../render.yaml)):**
+   - Pooled runtime connection injected via `DATABASE_URL` (`pooled.db.prisma.io`) and direct migration/admin connection injected via `DIRECT_URL` (`db.prisma.io`) — no Render PostgreSQL database is provisioned by `render.yaml`.
+   - Separate from local Docker Compose PostgreSQL (`LOCAL_DATABASE_URL` in `docker-compose.yml`).
 
 > [!IMPORTANT]
-> **File Uploads / Object Storage Caveat:** [StorageService](../apps/api/src/modules/storage/storage.service.ts) currently uses local disk (`STORAGE_DRIVER=local`). Render Web Service filesystems are **ephemeral** across deploys and restarts. Before accepting production employee documents, project documents, task attachments, or expense receipts, integrate a private S3-compatible object store (recommended: **Cloudflare R2** or **AWS S3**) or attach a single-instance Render Persistent Disk as a temporary workaround.
+> **Production Object Storage (Backblaze B2):** In `NODE_ENV=production` (`APP_ENV !== staging`), [env.schema.ts](../apps/api/src/config/env.schema.ts) **requires** `STORAGE_DRIVER=s3` and all Backblaze B2 `S3_*` variables (`HTTPS` endpoint enforced), preventing silent fallback to ephemeral Render disk storage. Local disk storage (`STORAGE_DRIVER=local`) remains active for development and temporary staging tests.
 
 ---
 
@@ -45,7 +45,11 @@ From repository root ([render.yaml](../render.yaml)):
    NODE_ENV=production SEED_DEV_DATA=false pnpm --filter @icms/api db:seed
    ```
    This initializes RBAC roles, permissions, leave categories, `timezone = Asia/Kolkata`, and `security.mfa_policy = ROLE_BASED` (requiring MFA for `SUPER_ADMIN` and `HR_ADMIN`).
-3. **First Super Admin Account:** Public registration is disabled by design (`POST /api/v1/admin/users` requires authentication). Provision the initial `SUPER_ADMIN` user cleanly once via a controlled bootstrap step before opening access, then immediately enroll TOTP MFA on first sign-in.
+3. **First Super Admin Account (One-Time Production Bootstrap):** Public registration is disabled by design (`POST /api/v1/admin/users` requires authentication). After seeding system metadata, provision the single initial `SUPER_ADMIN` user once via Render Shell (secrets passed by environment variable, never CLI args):
+   ```sh
+   BOOTSTRAP_ADMIN_EMAIL=admin@yourcompany.com BOOTSTRAP_ADMIN_PASSWORD='<strong-12+-char-passphrase>' pnpm --filter @icms/api db:bootstrap-admin
+   ```
+   The CLI refuses duplicate runs once any `SUPER_ADMIN` exists, hashes the password with Argon2id, and records `SUPER_ADMIN_BOOTSTRAPPED` in `audit_logs`. Complete mandatory TOTP MFA enrollment on first sign-in.
 
 ---
 

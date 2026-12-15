@@ -5,7 +5,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -95,6 +95,24 @@ export class StorageService {
       .join('/');
   }
 
+  private handleS3Error(operation: string, err: unknown): never {
+    const name = (err as { name?: string })?.name ?? 'UnknownError';
+    const statusCode = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata
+      ?.httpStatusCode;
+    this.logger.error(`S3 ${operation} failed (code=${name}, status=${statusCode ?? 'n/a'})`);
+    throw new ServiceUnavailableException({
+      code: 'STORAGE_UNAVAILABLE',
+      message: 'Object storage operation failed.',
+    });
+  }
+
+  private isS3NotFound(err: unknown): boolean {
+    const name = (err as { name?: string })?.name;
+    const statusCode = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata
+      ?.httpStatusCode;
+    return name === 'NoSuchKey' || name === 'NotFound' || statusCode === 404;
+  }
+
   async putObject(buffer: Buffer, extensionHint = '', options?: PutObjectOptions): Promise<string> {
     const safeExt = extensionHint.replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10);
     const cleanPrefix = this.sanitizePrefix(options?.prefix);
@@ -102,14 +120,18 @@ export class StorageService {
     const storageKey = cleanPrefix ? `${cleanPrefix}/${fileName}` : fileName;
 
     if (this.driver === 's3' && this.s3 && this.bucket) {
-      await this.s3.send(
-        new PutObjectCommand({
-          Bucket: this.bucket,
-          Key: storageKey,
-          Body: buffer,
-          ContentType: options?.contentType ?? 'application/octet-stream',
-        }),
-      );
+      try {
+        await this.s3.send(
+          new PutObjectCommand({
+            Bucket: this.bucket,
+            Key: storageKey,
+            Body: buffer,
+            ContentType: options?.contentType ?? 'application/octet-stream',
+          }),
+        );
+      } catch (err) {
+        this.handleS3Error('putObject', err);
+      }
       return storageKey;
     }
 
@@ -139,13 +161,10 @@ export class StorageService {
         if (err instanceof NotFoundException) {
           throw err;
         }
-        const name = (err as { name?: string })?.name;
-        const statusCode = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata
-          ?.httpStatusCode;
-        if (name === 'NoSuchKey' || name === 'NotFound' || statusCode === 404) {
+        if (this.isS3NotFound(err)) {
           throw new NotFoundException('Stored file not found');
         }
-        throw err;
+        this.handleS3Error('getObject', err);
       }
     }
 
@@ -161,14 +180,18 @@ export class StorageService {
     const key = this.normalizeObjectKey(storageKey);
 
     if (this.driver === 's3' && this.s3 && this.bucket) {
-      await this.s3
-        .send(
+      try {
+        await this.s3.send(
           new DeleteObjectCommand({
             Bucket: this.bucket,
             Key: key,
           }),
-        )
-        .catch(() => undefined);
+        );
+      } catch (err) {
+        if (!this.isS3NotFound(err)) {
+          this.handleS3Error('deleteObject', err);
+        }
+      }
       return;
     }
 

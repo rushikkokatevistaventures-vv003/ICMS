@@ -91,6 +91,8 @@ describe('validateEnv', () => {
       DIRECT_URL: 'postgres://user:pass@db.prisma.io:5432/postgres?sslmode=require',
       LOCAL_DATABASE_URL: 'postgresql://icms:pass@localhost:5432/icms_db?schema=public',
       NODE_ENV: 'production',
+      APP_ENV: 'staging',
+      STORAGE_DRIVER: 'local',
     });
     expect(parsed.DIRECT_URL).toContain('db.prisma.io');
 
@@ -98,6 +100,20 @@ describe('validateEnv', () => {
       validateEnv({
         ...validBase,
         NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://user:pass@pooled.db.prisma.io:5432/postgres?sslmode=require',
+      }),
+    ).toThrow(/STORAGE_DRIVER/);
+
+    expect(() =>
+      validateEnv({
+        ...validBase,
+        NODE_ENV: 'production',
+        STORAGE_DRIVER: 's3',
+        S3_ENDPOINT: 'https://s3.us-east-005.backblazeb2.com',
+        S3_REGION: 'us-east-005',
+        S3_BUCKET: 'icms-company-files',
+        S3_ACCESS_KEY_ID: 'key-id-sample',
+        S3_SECRET_ACCESS_KEY: 'secret-key-sample',
         DATABASE_URL: 'postgresql://icms:pass@localhost:5432/icms_db',
       }),
     ).toThrow(/localhost/);

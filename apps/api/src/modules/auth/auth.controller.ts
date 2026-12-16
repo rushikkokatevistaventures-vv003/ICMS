@@ -42,8 +42,7 @@ export class AuthController {
   } {
     const isProd = this.config.get<string>('NODE_ENV') === 'production';
     const sameSite =
-      this.config.get<'lax' | 'strict' | 'none' | undefined>('SESSION_COOKIE_SAME_SITE') ??
-      (isProd ? 'none' : 'lax');
+      this.config.get<'lax' | 'strict' | 'none' | undefined>('SESSION_COOKIE_SAME_SITE') ?? 'lax';
     const secure = isProd || sameSite === 'none';
     return {
       httpOnly: true,

@@ -17,11 +17,21 @@ export function LoginPage() {
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
+  const [sessionError, setSessionError] = React.useState<string | null>(null);
 
   const loginMutation = useMutation({
-    mutationFn: () => authApi.login({ email, password }),
+    mutationFn: () => {
+      setSessionError(null);
+      return authApi.login({ email, password });
+    },
     onSuccess: async (res) => {
-      await refreshAuth();
+      const verifiedUser = await refreshAuth();
+      if (!verifiedUser) {
+        setSessionError(
+          'Sign-in succeeded, but your session could not be verified. Please ensure cookies are enabled for this site and try again.',
+        );
+        return;
+      }
       if (res.data.authState === SessionAuthState.AUTHENTICATED) {
         navigate('/');
       } else {
@@ -38,11 +48,12 @@ export function LoginPage() {
   }
 
   const errorMessage =
-    loginMutation.error instanceof ApiError
+    sessionError ??
+    (loginMutation.error instanceof ApiError
       ? loginMutation.error.message
       : loginMutation.isError
         ? 'Unable to sign in.'
-        : null;
+        : null);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4">

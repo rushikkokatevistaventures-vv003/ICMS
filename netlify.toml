@@ -4,6 +4,13 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  VITE_API_URL = "/api/v1"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://icms-api.onrender.com/api/:splat"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"

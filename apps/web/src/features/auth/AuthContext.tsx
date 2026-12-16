@@ -9,7 +9,7 @@ interface AuthContextValue {
   isLoading: boolean;
   hasPermission: (key: PermissionKey) => boolean;
   hasAnyPermission: (...keys: PermissionKey[]) => boolean;
-  refreshAuth: () => Promise<void>;
+  refreshAuth: () => Promise<AuthUser | null>;
 }
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
@@ -38,8 +38,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user],
   );
 
-  const refreshAuth = React.useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+  const refreshAuth = React.useCallback(async (): Promise<AuthUser | null> => {
+    try {
+      const res = await authApi.me();
+      queryClient.setQueryData(['auth', 'me'], res.data);
+      return res.data;
+    } catch {
+      queryClient.setQueryData(['auth', 'me'], null);
+      return null;
+    }
   }, [queryClient]);
 
   return (

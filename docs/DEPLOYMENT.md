@@ -6,7 +6,7 @@ ICMS is prepared for deployment on **Render** (Backend API), **Prisma Postgres**
 
 1. **Frontend — Netlify Static Site ([netlify.toml](../netlify.toml)):**
    - Hosts the React + Vite SPA (`apps/web/dist`) on Netlify CDN over HTTPS.
-   - Calls the Render backend API via `VITE_API_URL` (`https://<render-api>.onrender.com/api/v1`) with `credentials: 'include'`.
+   - Routes `/api/*` through Netlify's reverse proxy (`status = 200`, `force = true`) to `https://icms-api.onrender.com/api/:splat` before the SPA fallback, so the browser sends all `/api/v1/...` requests same-origin with `credentials: 'include'`.
    - Enforces client-side SPA routing fallback (`/* -> /index.html`, HTTP `200`).
 2. **Backend — Render Web Service ([render.yaml](../render.yaml)):**
    - Runs the NestJS modular monolith (`apps/api/dist/main.js`) bound to `0.0.0.0` using Render's injected `process.env.PORT`.
@@ -65,25 +65,26 @@ Configured in [netlify.toml](../netlify.toml):
   pnpm --filter @icms/shared build && pnpm --filter @icms/web build
   ```
 - **Publish directory:** `apps/web/dist`
+- **API proxy rewrite (must precede `/*` SPA fallback):** `/api/* -> https://icms-api.onrender.com/api/:splat` (`status = 200`, `force = true`)
 - **SPA fallback:** `/* -> /index.html` (HTTP `200`)
 - **Node version:** `22`
 
 ### 3.2 Environment Variable
 
-Set in Netlify Site Configuration -> Environment variables:
+Configured in `[build.environment]` inside [netlify.toml](../netlify.toml) (and must match or be unset in Netlify Site Configuration -> Environment variables):
 
-- `VITE_API_URL=https://<your-render-api-service>.onrender.com/api/v1`
+- `VITE_API_URL=/api/v1`
 
-Do **not** place database URLs, session secrets, MFA keys, or SMTP credentials in Netlify environment variables.
+Do **not** set `VITE_API_URL` to the direct `*.onrender.com` URL in the Netlify dashboard (dashboard environment variables override `netlify.toml`), and do **not** place database URLs, session secrets, MFA keys, or SMTP credentials in Netlify environment variables.
 
 ---
 
-## 4. Cross-Origin Cookies, CORS & MFA Security Checklist
+## 4. Same-Origin Proxy Cookies, CORS & MFA Security Checklist
 
-1. Set Render `CORS_ORIGIN` to the exact Netlify HTTPS origin (e.g., `https://<site>.netlify.app` or `https://app.company.com`).
-2. Set `FRONTEND_URL` to the primary frontend URL so password reset emails generate valid links even if `CORS_ORIGIN` lists multiple origins.
-3. Cross-site Netlify (`*.netlify.app`) <-> Render (`*.onrender.com`) requests require `SESSION_COOKIE_SAME_SITE=none` and `Secure=true` (automatic defaults when `NODE_ENV=production`).
-   - **Browser note:** Safari ITP and strict third-party cookie blockers may reject cookies across distinct root domains (`netlify.app` vs `onrender.com`). Using custom subdomains under your own root domain (e.g., `app.company.com` on Netlify + `api.company.com` on Render) resolves third-party cookie restrictions and allows `SESSION_COOKIE_SAME_SITE=lax`.
+1. Set Render `CORS_ORIGIN` to the exact Netlify HTTPS origin (e.g., `https://vistaventures-icms.netlify.app`).
+2. Set `FRONTEND_URL` to the primary frontend URL (`https://vistaventures-icms.netlify.app`) so password reset emails generate valid links even if `CORS_ORIGIN` lists multiple origins.
+3. Because Netlify proxies `/api/*` to Render on the same frontend origin, configure Render with `SESSION_COOKIE_SAME_SITE=lax` (with `Secure=true` and `HttpOnly=true` in production). Render must **not** set a `Domain=` attribute on `Set-Cookie`, allowing the browser to store a host-only first-party cookie on `vistaventures-icms.netlify.app` and forward `Cookie` headers on subsequent `/api/v1/*` requests through Netlify.
+   - **Proxy assumptions & timeout note:** Netlify's proxy forwards response `Set-Cookie` and request `Cookie` headers transparently, and respects `TRUST_PROXY=true` on Render. However, Netlify synchronous proxy rewrites enforce a ~26–30s upstream timeout: if Render is on the `free` plan and asleep after 15 minutes of inactivity, the first request after idle may time out (`502`/`504`) while Render wakes up.
 4. Confirm host NTP time is accurate (standard on Render) for 6-digit SHA-1 TOTP verification (`TOTP_WINDOW=2`).
 
 ---

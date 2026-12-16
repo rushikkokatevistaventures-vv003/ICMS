@@ -18,7 +18,7 @@ services:
       - key: SESSION_COOKIE_NAME
         value: icms_sid
       - key: SESSION_COOKIE_SAME_SITE
-        value: none
+        value: lax
       - key: SESSION_IDLE_HOURS
         value: '12'
       - key: SESSION_MAX_DAYS

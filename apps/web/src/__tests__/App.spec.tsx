@@ -1,6 +1,6 @@
 import { DEFAULT_ROLE_PERMISSIONS, RoleCode, SessionAuthState } from '@icms/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
@@ -293,11 +293,218 @@ describe('ICMS Web Auth & Permission-Gated Navigation', () => {
 
   it('resolves API base URLs consistently for Netlify VITE_API_URL and local proxy fallback', () => {
     expect(resolveApiBaseUrl(undefined)).toBe('/api/v1');
+    expect(resolveApiBaseUrl('/api/v1')).toBe('/api/v1');
     expect(resolveApiBaseUrl('https://icms-api.onrender.com')).toBe(
       'https://icms-api.onrender.com/api/v1',
     );
     expect(resolveApiBaseUrl('https://icms-api.onrender.com/api/v1/')).toBe(
       'https://icms-api.onrender.com/api/v1',
     );
+  });
+
+  it('blocks navigation and displays error when /auth/me fails after login (cookie not retained)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login') && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaRequiredByRole: false,
+              },
+              meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ error: { code: 'SESSION_MISSING', message: 'No active session' } }),
+            { status: 401, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    const testClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={testClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Sign in to your account')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Work Email'), {
+      target: { value: 'member@company.com' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'StrongPassphrase!2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+
+    expect(
+      await screen.findByText(
+        'Sign-in succeeded, but your session could not be verified. Please ensure cookies are enabled for this site and try again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Sign in to your account')).toBeInTheDocument();
+  });
+
+  it('completes login when /auth/me verifies session, persists on refresh, and returns to /login on logout', async () => {
+    let serverHasSession = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login') && init?.method === 'POST') {
+        expect(init.credentials).toBe('include');
+        serverHasSession = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaRequiredByRole: false,
+              },
+              meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/auth/logout') && init?.method === 'POST') {
+        expect(init.credentials).toBe('include');
+        serverHasSession = false;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { loggedOut: true },
+              meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/auth/me')) {
+        expect(init?.credentials).toBe('include');
+        if (!serverHasSession) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { code: 'SESSION_MISSING', message: 'Unauthorized' } }),
+              { status: 401, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u1',
+                sessionId: 's1',
+                email: 'member@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.EMPLOYEE],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.EMPLOYEE],
+                employeeId: 'e1',
+                employeeCode: 'EMP-0002',
+                fullName: 'Member User',
+              },
+              meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/dashboards/summary')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                istDate: '2026-12-16',
+                weekRange: { weekStartDate: '2026-12-14', weekEndDate: '2026-12-20' },
+                roles: [RoleCode.EMPLOYEE],
+                employee: {
+                  todayAttendance: null,
+                  activeTimer: null,
+                  assignedTasks: [],
+                  assignedProjects: [],
+                  todayWorkLogs: [],
+                  weeklySeconds: 3600,
+                  pendingSubmissions: [],
+                  upcomingLeaves: [],
+                },
+              },
+              meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: { items: [], unreadCount: 0 },
+            meta: { timestamp: '2026-12-16T00:00:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    // Initial login flow
+    const loginClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={loginClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Sign in to your account')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Work Email'), {
+      target: { value: 'member@company.com' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'StrongPassphrase!2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+
+    expect(await screen.findByText('Member User')).toBeInTheDocument();
+    cleanup();
+
+    // Simulated full browser refresh (fresh QueryClient reading /auth/me with cookie)
+    const refreshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={refreshClient}>
+        <MemoryRouter initialEntries={['/']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Member User')).toBeInTheDocument();
+
+    // Logout clears session and navigates back to /login
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => {
+      expect(screen.getByText('Sign in to your account')).toBeInTheDocument();
+      expect(serverHasSession).toBe(false);
+    });
   });
 });

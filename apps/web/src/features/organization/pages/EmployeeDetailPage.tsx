@@ -1,7 +1,7 @@
-import { EmploymentType, PERMISSIONS } from '@icms/shared';
+import { EmploymentStatus, EmploymentType, PERMISSIONS } from '@icms/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as React from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,16 +9,19 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { useAuth } from '@/features/auth/AuthContext';
-import { API_BASE_URL } from '@/lib/api-client';
+import { API_BASE_URL, ApiError } from '@/lib/api-client';
 import { orgApi } from '../org.api';
 
 export function EmployeeDetailPage() {
   const { id = '' } = useParams();
+  const navigate = useNavigate();
   const { user, hasPermission } = useAuth();
   const queryClient = useQueryClient();
 
   const canViewPrivate =
     user?.employeeId === id || hasPermission(PERMISSIONS.EMPLOYEES_READ_PRIVATE);
+  const canUpdateEmployee = hasPermission(PERMISSIONS.EMPLOYEES_UPDATE);
+  const canDeleteEmployee = hasPermission(PERMISSIONS.EMPLOYEES_DELETE);
   const canManageContracts = hasPermission(PERMISSIONS.CONTRACTS_MANAGE);
   const canUploadDocs = hasPermission(PERMISSIONS.EMPLOYEE_DOCS_MANAGE);
 
@@ -26,11 +29,30 @@ export function EmployeeDetailPage() {
   const [contractStart, setContractStart] = React.useState('2026-12-14');
   const [docCategory, setDocCategory] = React.useState('OFFER_LETTER');
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [editing, setEditing] = React.useState(false);
+  const [editFullName, setEditFullName] = React.useState('');
+  const [editPhone, setEditPhone] = React.useState('');
+  const [editPersonalEmail, setEditPersonalEmail] = React.useState('');
+  const [editDeptId, setEditDeptId] = React.useState('');
+  const [editDesigId, setEditDesigId] = React.useState('');
+  const [editType, setEditType] = React.useState<EmploymentType>(EmploymentType.FULL_TIME);
+  const [editStatus, setEditStatus] = React.useState<EmploymentStatus>(EmploymentStatus.ACTIVE);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
   const employeeQuery = useQuery({
     queryKey: ['employee', id],
     queryFn: () => orgApi.getEmployee(id),
     enabled: Boolean(id),
+  });
+  const departmentsQuery = useQuery({
+    queryKey: ['departments'],
+    queryFn: () => orgApi.listDepartments(),
+    enabled: canUpdateEmployee,
+  });
+  const designationsQuery = useQuery({
+    queryKey: ['designations'],
+    queryFn: () => orgApi.listDesignations(),
+    enabled: canUpdateEmployee,
   });
 
   const contractsQuery = useQuery({
@@ -68,6 +90,33 @@ export function EmployeeDetailPage() {
 
   const emp = employeeQuery.data?.data;
 
+  const updateEmployeeMutation = useMutation({
+    mutationFn: (payload: Parameters<typeof orgApi.updateEmployee>[1]) => {
+      setActionError(null);
+      return orgApi.updateEmployee(id, payload);
+    },
+    onSuccess: () => {
+      setEditing(false);
+      void queryClient.invalidateQueries({ queryKey: ['employee', id] });
+      void queryClient.invalidateQueries({ queryKey: ['employees'] });
+    },
+    onError: (err) =>
+      setActionError(err instanceof ApiError ? err.message : 'Unable to update employee.'),
+  });
+
+  const deleteEmployeeMutation = useMutation({
+    mutationFn: () => {
+      setActionError(null);
+      return orgApi.deleteEmployee(id);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['employees'] });
+      navigate('/organization');
+    },
+    onError: (err) =>
+      setActionError(err instanceof ApiError ? err.message : 'Unable to delete employee.'),
+  });
+
   if (employeeQuery.isLoading) {
     return <div className="text-sm text-muted-foreground">Loading employee profile...</div>;
   }
@@ -76,15 +125,27 @@ export function EmployeeDetailPage() {
     return <div className="text-sm text-rose-600">Employee record not found.</div>;
   }
 
+  const startEditing = () => {
+    setEditFullName(emp.fullName);
+    setEditPhone(emp.phone ?? '');
+    setEditPersonalEmail(emp.personalEmail ?? '');
+    setEditDeptId(emp.department?.id ?? '');
+    setEditDesigId(emp.designation?.id ?? '');
+    setEditType(emp.employmentType);
+    setEditStatus(emp.employmentStatus);
+    setActionError(null);
+    setEditing((v) => !v);
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link to="/organization" className="text-xs text-primary hover:underline">
             ← Back to Directory
           </Link>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">{emp.fullName}</h1>
-          <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <span className="font-mono">{emp.employeeCode}</span>
             <span>•</span>
             <span>{emp.workEmail}</span>
@@ -92,9 +153,157 @@ export function EmployeeDetailPage() {
             <Badge variant={emp.employmentStatus === 'ACTIVE' ? 'success' : 'secondary'}>
               {emp.employmentStatus}
             </Badge>
+            {canViewPrivate && (
+              <Badge variant={emp.userId ? 'success' : 'warning'}>
+                {emp.userId ? 'User Linked' : 'No Linked User'}
+              </Badge>
+            )}
           </div>
         </div>
+        {(canUpdateEmployee || canDeleteEmployee) && (
+          <div className="flex flex-wrap gap-2">
+            {canUpdateEmployee && (
+              <>
+                <Button variant="outline" size="sm" onClick={startEditing}>
+                  {editing ? 'Cancel Edit' : 'Edit Profile'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={updateEmployeeMutation.isPending}
+                  onClick={() =>
+                    updateEmployeeMutation.mutate({
+                      employmentStatus:
+                        emp.employmentStatus === EmploymentStatus.ACTIVE
+                          ? EmploymentStatus.INACTIVE
+                          : EmploymentStatus.ACTIVE,
+                    })
+                  }
+                >
+                  {emp.employmentStatus === EmploymentStatus.ACTIVE ? 'Deactivate' : 'Reactivate'}
+                </Button>
+              </>
+            )}
+            {canDeleteEmployee && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={deleteEmployeeMutation.isPending}
+                onClick={() => deleteEmployeeMutation.mutate()}
+              >
+                Delete
+              </Button>
+            )}
+          </div>
+        )}
       </div>
+
+      {actionError && (
+        <div className="rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
+          {actionError}
+        </div>
+      )}
+
+      {editing && canUpdateEmployee && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Update Employee Details</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="grid gap-4 md:grid-cols-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateEmployeeMutation.mutate({
+                  fullName: editFullName,
+                  phone: editPhone.trim() || null,
+                  personalEmail: editPersonalEmail.trim() || null,
+                  departmentId: editDeptId || null,
+                  designationId: editDesigId || null,
+                  employmentType: editType,
+                  employmentStatus: editStatus,
+                });
+              }}
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-name">Full Name</Label>
+                <Input
+                  id="edit-emp-name"
+                  required
+                  value={editFullName}
+                  onChange={(e) => setEditFullName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-phone">Phone</Label>
+                <Input
+                  id="edit-emp-phone"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-pemail">Personal Email</Label>
+                <Input
+                  id="edit-emp-pemail"
+                  type="email"
+                  value={editPersonalEmail}
+                  onChange={(e) => setEditPersonalEmail(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-dept">Department</Label>
+                <Select
+                  id="edit-emp-dept"
+                  value={editDeptId}
+                  onChange={(e) => setEditDeptId(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {departmentsQuery.data?.data.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-desig">Designation</Label>
+                <Select
+                  id="edit-emp-desig"
+                  value={editDesigId}
+                  onChange={(e) => setEditDesigId(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {designationsQuery.data?.data.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.title}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-emp-status">Employment Status</Label>
+                <Select
+                  id="edit-emp-status"
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as EmploymentStatus)}
+                >
+                  {Object.values(EmploymentStatus).map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="col-span-full">
+                <Button type="submit" size="sm" disabled={updateEmployeeMutation.isPending}>
+                  {updateEmployeeMutation.isPending ? 'Saving...' : 'Save Employee Changes'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

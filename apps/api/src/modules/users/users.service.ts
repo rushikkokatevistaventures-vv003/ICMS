@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,7 +12,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CryptoService } from '../auth/crypto.service';
 import { MfaPolicyService } from '../auth/mfa-policy.service';
-import { CreateUserDto, UpdateMfaPolicyDto } from './dto/users.dto';
+import { CreateUserDto, UpdateMfaPolicyDto, UpdateUserDto } from './dto/users.dto';
 
 @Injectable()
 export class UsersService {
@@ -22,8 +23,60 @@ export class UsersService {
     private readonly mfaPolicy: MfaPolicyService,
   ) {}
 
-  async listUsers() {
+  private isSuperAdmin(actor: AuthContext): boolean {
+    return actor.roles.includes(RoleCode.SUPER_ADMIN);
+  }
+
+  private assertCanManageTargetUser(actor: AuthContext, targetRoleCodes: readonly string[]): void {
+    if (!this.isSuperAdmin(actor) && targetRoleCodes.includes(RoleCode.SUPER_ADMIN)) {
+      throw new ForbiddenException({
+        code: 'SUPER_ADMIN_PROTECTED',
+        message: 'HR Admins cannot modify, disable, delete, or manage Super Admin accounts.',
+      });
+    }
+  }
+
+  private assertCanAssignRoles(actor: AuthContext, requestedRoleCodes: readonly string[]): void {
+    if (!this.isSuperAdmin(actor) && requestedRoleCodes.includes(RoleCode.SUPER_ADMIN)) {
+      throw new ForbiddenException({
+        code: 'SUPER_ADMIN_ROLE_RESTRICTED',
+        message: 'Only Super Admin can assign the SUPER_ADMIN role.',
+      });
+    }
+  }
+
+  private async assertAnotherActiveSuperAdminExists(
+    tx: Prisma.TransactionClient,
+    excludedUserId: string,
+  ): Promise<void> {
+    const remaining = await tx.user.count({
+      where: {
+        id: { not: excludedUserId },
+        status: UserStatus.ACTIVE,
+        userRoles: {
+          some: { role: { code: RoleCode.SUPER_ADMIN } },
+        },
+      },
+    });
+    if (remaining === 0) {
+      throw new BadRequestException({
+        code: 'LAST_SUPER_ADMIN_PROTECTED',
+        message: 'Cannot disable, delete, or demote the last active Super Admin account.',
+      });
+    }
+  }
+
+  async listUsers(actor: AuthContext) {
     const users = await this.prisma.user.findMany({
+      where: this.isSuperAdmin(actor)
+        ? undefined
+        : {
+            userRoles: {
+              none: {
+                role: { code: RoleCode.SUPER_ADMIN },
+              },
+            },
+          },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
@@ -81,6 +134,10 @@ export class UsersService {
         message: 'One or more roleIds are invalid.',
       });
     }
+    this.assertCanAssignRoles(
+      actor,
+      roles.map((r) => r.code),
+    );
 
     const passwordHash = await this.crypto.hashPassword(dto.temporaryPassword);
 
@@ -256,6 +313,143 @@ export class UsersService {
     }
   }
 
+  async updateUser(actor: AuthContext, userId: string, dto: UpdateUserDto) {
+    const target = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        userRoles: { include: { role: { select: { code: true } } } },
+        employee: { select: { id: true, employeeCode: true } },
+      },
+    });
+    if (!target) throw new NotFoundException('User not found.');
+
+    const targetRoles = target.userRoles.map((ur) => ur.role.code);
+    this.assertCanManageTargetUser(actor, targetRoles);
+
+    const nextEmail = dto.email !== undefined ? dto.email.trim().toLowerCase() : target.email;
+    if (!nextEmail) {
+      throw new BadRequestException('Email cannot be empty.');
+    }
+    const emailChanged = nextEmail !== target.email.toLowerCase();
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        if (emailChanged) {
+          const dup = await tx.user.findFirst({
+            where: {
+              id: { not: userId },
+              email: { equals: nextEmail, mode: 'insensitive' },
+            },
+          });
+          if (dup) {
+            throw new ConflictException({
+              code: 'EMAIL_EXISTS',
+              message: 'A user account with this email already exists.',
+            });
+          }
+        }
+
+        const u = await tx.user.update({
+          where: { id: userId },
+          data: { email: nextEmail },
+          select: { id: true, email: true, status: true, updatedAt: true },
+        });
+
+        if (emailChanged) {
+          await tx.session.updateMany({
+            where: { userId, revokedAt: null },
+            data: { revokedAt: new Date(), revokedReason: 'EMAIL_CHANGED' },
+          });
+        }
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'USER_UPDATED',
+          entityType: 'User',
+          entityId: userId,
+          beforeState: { email: target.email, employeeId: target.employee?.id ?? null },
+          afterState: { email: u.email, employeeId: target.employee?.id ?? null },
+        });
+
+        return u;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+  }
+
+  async deleteUser(actor: AuthContext, userId: string) {
+    if (actor.userId === userId) {
+      throw new BadRequestException({
+        code: 'CANNOT_DELETE_SELF',
+        message: 'Administrators cannot delete their own account.',
+      });
+    }
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const target = await tx.user.findUnique({
+          where: { id: userId },
+          include: {
+            userRoles: { include: { role: { select: { code: true } } } },
+            employee: { select: { id: true, employeeCode: true } },
+            _count: {
+              select: {
+                uploadedDocs: true,
+                assignedRolesByMe: true,
+                auditLogs: true,
+                updatedSettings: true,
+              },
+            },
+          },
+        });
+        if (!target) throw new NotFoundException('User not found.');
+
+        const targetRoles = target.userRoles.map((ur) => ur.role.code);
+        this.assertCanManageTargetUser(actor, targetRoles);
+
+        if (targetRoles.includes(RoleCode.SUPER_ADMIN)) {
+          await this.assertAnotherActiveSuperAdminExists(tx, userId);
+        }
+
+        if (target.employee) {
+          throw new ConflictException({
+            code: 'USER_LINKED_TO_EMPLOYEE',
+            message: `Cannot permanently delete user linked to employee ${target.employee.employeeCode}. Disable the account instead.`,
+          });
+        }
+
+        const historyCount =
+          target._count.uploadedDocs +
+          target._count.assignedRolesByMe +
+          target._count.auditLogs +
+          target._count.updatedSettings;
+
+        if (historyCount > 0) {
+          throw new ConflictException({
+            code: 'USER_HAS_HISTORY',
+            message:
+              'User has historical audit, document, or administrative records and cannot be permanently deleted. Disable the account instead.',
+          });
+        }
+
+        await tx.user.delete({ where: { id: userId } });
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'USER_DELETED',
+          entityType: 'User',
+          entityId: null,
+          beforeState: { deletedUserId: userId, email: target.email, roles: targetRoles },
+        });
+
+        return { deleted: true, id: userId };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+  }
+
   async updateStatus(actor: AuthContext, userId: string, status: UserStatus) {
     if (actor.userId === userId && status !== UserStatus.ACTIVE) {
       throw new BadRequestException({
@@ -264,50 +458,60 @@ export class UsersService {
       });
     }
 
-    const target = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!target) throw new NotFoundException('User not found.');
-
     const now = new Date();
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const u = await tx.user.update({
-        where: { id: userId },
-        data: {
-          status,
-          failedLoginAttempts: status === UserStatus.ACTIVE ? 0 : target.failedLoginAttempts,
-          lockedUntil: status === UserStatus.ACTIVE ? null : target.lockedUntil,
-        },
-        select: { id: true, email: true, status: true },
-      });
-
-      if (status !== UserStatus.ACTIVE) {
-        await tx.session.updateMany({
-          where: { userId, revokedAt: null },
-          data: { revokedAt: now, revokedReason: 'ADMIN_STATUS_CHANGED' },
+    return this.prisma.$transaction(
+      async (tx) => {
+        const target = await tx.user.findUnique({
+          where: { id: userId },
+          include: { userRoles: { include: { role: { select: { code: true } } } } },
         });
-      }
+        if (!target) throw new NotFoundException('User not found.');
 
-      return u;
-    });
+        const targetRoles = target.userRoles.map((ur) => ur.role.code);
+        this.assertCanManageTargetUser(actor, targetRoles);
 
-    await this.audit.log({
-      actorUserId: actor.userId,
-      action: 'USER_STATUS_UPDATED',
-      entityType: 'User',
-      entityId: userId,
-      beforeState: { status: target.status },
-      afterState: { status },
-    });
+        if (
+          status !== UserStatus.ACTIVE &&
+          target.status === UserStatus.ACTIVE &&
+          targetRoles.includes(RoleCode.SUPER_ADMIN)
+        ) {
+          await this.assertAnotherActiveSuperAdminExists(tx, userId);
+        }
 
-    return updated;
+        const u = await tx.user.update({
+          where: { id: userId },
+          data: {
+            status,
+            failedLoginAttempts: status === UserStatus.ACTIVE ? 0 : target.failedLoginAttempts,
+            lockedUntil: status === UserStatus.ACTIVE ? null : target.lockedUntil,
+          },
+          select: { id: true, email: true, status: true },
+        });
+
+        if (status !== UserStatus.ACTIVE) {
+          await tx.session.updateMany({
+            where: { userId, revokedAt: null },
+            data: { revokedAt: now, revokedReason: 'ADMIN_STATUS_CHANGED' },
+          });
+        }
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'USER_STATUS_UPDATED',
+          entityType: 'User',
+          entityId: userId,
+          beforeState: { status: target.status },
+          afterState: { status },
+        });
+
+        return u;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   async updateRoles(actor: AuthContext, userId: string, roleIds: string[]) {
-    const target = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: { userRoles: { include: { role: true } } },
-    });
-    if (!target) throw new NotFoundException('User not found.');
-
     const roles = await this.prisma.role.findMany({
       where: { id: { in: roleIds } },
     });
@@ -317,6 +521,10 @@ export class UsersService {
         message: 'One or more roleIds are invalid.',
       });
     }
+    this.assertCanAssignRoles(
+      actor,
+      roles.map((r) => r.code),
+    );
 
     if (actor.userId === userId && !roles.some((r) => r.code === RoleCode.SUPER_ADMIN)) {
       throw new BadRequestException({
@@ -326,36 +534,63 @@ export class UsersService {
     }
 
     const now = new Date();
-    await this.prisma.$transaction([
-      this.prisma.userRole.deleteMany({ where: { userId } }),
-      this.prisma.userRole.createMany({
-        data: roleIds.map((roleId) => ({
-          userId,
-          roleId,
-          assignedById: actor.userId,
-        })),
-      }),
-      this.prisma.session.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: now, revokedReason: 'ROLE_CHANGED' },
-      }),
-    ]);
+    await this.prisma.$transaction(
+      async (tx) => {
+        const target = await tx.user.findUnique({
+          where: { id: userId },
+          include: { userRoles: { include: { role: true } } },
+        });
+        if (!target) throw new NotFoundException('User not found.');
 
-    await this.audit.log({
-      actorUserId: actor.userId,
-      action: 'USER_ROLES_UPDATED',
-      entityType: 'User',
-      entityId: userId,
-      beforeState: { roles: target.userRoles.map((ur) => ur.role.code) },
-      afterState: { roles: roles.map((r) => r.code) },
-    });
+        const targetRoles = target.userRoles.map((ur) => ur.role.code);
+        this.assertCanManageTargetUser(actor, targetRoles);
+
+        const removingSuperAdmin =
+          targetRoles.includes(RoleCode.SUPER_ADMIN) &&
+          !roles.some((r) => r.code === RoleCode.SUPER_ADMIN);
+        if (removingSuperAdmin) {
+          await this.assertAnotherActiveSuperAdminExists(tx, userId);
+        }
+
+        await tx.userRole.deleteMany({ where: { userId } });
+        await tx.userRole.createMany({
+          data: roleIds.map((roleId) => ({
+            userId,
+            roleId,
+            assignedById: actor.userId,
+          })),
+        });
+        await tx.session.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: now, revokedReason: 'ROLE_CHANGED' },
+        });
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'USER_ROLES_UPDATED',
+          entityType: 'User',
+          entityId: userId,
+          beforeState: { roles: targetRoles },
+          afterState: { roles: roles.map((r) => r.code) },
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
 
     return { userId, roles: roles.map((r) => ({ id: r.id, code: r.code, name: r.name })) };
   }
 
   async revokeAllSessions(actor: AuthContext, userId: string) {
-    const target = await this.prisma.user.findUnique({ where: { id: userId } });
+    const target = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { userRoles: { include: { role: { select: { code: true } } } } },
+    });
     if (!target) throw new NotFoundException('User not found.');
+    this.assertCanManageTargetUser(
+      actor,
+      target.userRoles.map((ur) => ur.role.code),
+    );
 
     const result = await this.prisma.session.updateMany({
       where: { userId, revokedAt: null },
@@ -387,6 +622,9 @@ export class UsersService {
     });
     if (!target) throw new NotFoundException('User not found.');
 
+    const roles = target.userRoles.map((ur) => ur.role.code as RoleCode);
+    this.assertCanManageTargetUser(actor, roles);
+
     const now = new Date();
     const [deletedMfa, revokedSessions] = await this.prisma.$transaction([
       this.prisma.mfaConfiguration.deleteMany({ where: { userId } }),
@@ -396,7 +634,6 @@ export class UsersService {
       }),
     ]);
 
-    const roles = target.userRoles.map((ur) => ur.role.code as RoleCode);
     const mfaSetupRequiredOnNextLogin = await this.mfaPolicy.isMfaRequiredForUserRoles(roles);
 
     await this.audit.log({

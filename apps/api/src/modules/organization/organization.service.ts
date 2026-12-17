@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ContractStatus, EmploymentStatus, PERMISSIONS } from '@icms/shared';
+import { ContractStatus, EmploymentStatus, PERMISSIONS, RoleCode } from '@icms/shared';
 import { Prisma } from '@prisma/client';
 import { AuthContext } from '../../common/types/auth-context';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -117,6 +117,17 @@ export class OrganizationService {
     const existing = await this.prisma.department.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Department not found.');
 
+    if (dto.name !== undefined) {
+      const trimmedName = dto.name.trim();
+      const dup = await this.prisma.department.findFirst({
+        where: { id: { not: id }, name: { equals: trimmedName, mode: 'insensitive' } },
+      });
+      if (dup) {
+        throw new ConflictException('Another department with this name already exists.');
+      }
+    }
+
+    const wasActive = existing.isActive;
     const updated = await this.prisma.department.update({
       where: { id },
       data: {
@@ -128,13 +139,60 @@ export class OrganizationService {
 
     await this.audit.log({
       actorUserId: actor.userId,
-      action: 'DEPARTMENT_UPDATED',
+      action: dto.isActive === false && wasActive ? 'DEPARTMENT_DEACTIVATED' : 'DEPARTMENT_UPDATED',
       entityType: 'Department',
       entityId: id,
       beforeState: existing,
       afterState: updated,
     });
     return updated;
+  }
+
+  async deleteDepartment(actor: AuthContext, id: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.department.findUnique({
+          where: { id },
+          include: { _count: { select: { employees: true } } },
+        });
+        if (!existing) throw new NotFoundException('Department not found.');
+
+        const activeEmployees = await tx.employee.count({
+          where: {
+            departmentId: id,
+            employmentStatus: { notIn: [EmploymentStatus.INACTIVE, EmploymentStatus.TERMINATED] },
+          },
+        });
+        if (activeEmployees > 0) {
+          throw new ConflictException({
+            code: 'DEPARTMENT_HAS_ACTIVE_EMPLOYEES',
+            message:
+              'Cannot delete a department containing active employees. Reassign them or deactivate the department instead.',
+          });
+        }
+        if (existing._count.employees > 0) {
+          throw new ConflictException({
+            code: 'DEPARTMENT_HAS_HISTORY',
+            message:
+              'Department has historical employee assignments and cannot be permanently deleted. Deactivate the department instead.',
+          });
+        }
+
+        await tx.department.delete({ where: { id } });
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'DEPARTMENT_DELETED',
+          entityType: 'Department',
+          entityId: null,
+          beforeState: { id, code: existing.code, name: existing.name },
+        });
+
+        return { deleted: true, id };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   listDesignations() {
@@ -502,8 +560,25 @@ export class OrganizationService {
   }
 
   async updateEmployee(actor: AuthContext, id: string, dto: UpdateEmployeeDto) {
-    const existing = await this.prisma.employee.findUnique({ where: { id } });
+    const existing = await this.prisma.employee.findUnique({
+      where: { id },
+      include: {
+        user: {
+          include: {
+            userRoles: { include: { role: { select: { code: true } } } },
+          },
+        },
+      },
+    });
     if (!existing) throw new NotFoundException('Employee not found.');
+
+    const linkedRoles = existing.user?.userRoles.map((ur) => ur.role.code) ?? [];
+    if (linkedRoles.includes(RoleCode.SUPER_ADMIN) && !actor.roles.includes(RoleCode.SUPER_ADMIN)) {
+      throw new ForbiddenException({
+        code: 'SUPER_ADMIN_PROTECTED',
+        message: 'HR Admins cannot modify or deactivate a Super Admin employee profile.',
+      });
+    }
 
     if (dto.reportingManagerId === id) {
       throw new BadRequestException({
@@ -512,6 +587,7 @@ export class OrganizationService {
       });
     }
 
+    const prevStatus = existing.employmentStatus;
     const updated = await this.prisma.employee.update({
       where: { id },
       data: {
@@ -533,16 +609,124 @@ export class OrganizationService {
       },
     });
 
+    const deactivated =
+      dto.employmentStatus !== undefined &&
+      dto.employmentStatus !== prevStatus &&
+      (dto.employmentStatus === EmploymentStatus.INACTIVE ||
+        dto.employmentStatus === EmploymentStatus.TERMINATED);
+
     await this.audit.log({
       actorUserId: actor.userId,
-      action: 'EMPLOYEE_UPDATED',
+      action: deactivated ? 'EMPLOYEE_DEACTIVATED' : 'EMPLOYEE_UPDATED',
       entityType: 'Employee',
       entityId: id,
-      beforeState: existing,
+      beforeState: {
+        fullName: existing.fullName,
+        departmentId: existing.departmentId,
+        designationId: existing.designationId,
+        employmentType: existing.employmentType,
+        employmentStatus: existing.employmentStatus,
+      },
       afterState: updated,
     });
 
     return updated;
+  }
+
+  async deleteEmployee(actor: AuthContext, id: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.employee.findUnique({
+          where: { id },
+          include: {
+            user: {
+              include: {
+                userRoles: { include: { role: { select: { code: true } } } },
+              },
+            },
+            _count: {
+              select: {
+                headedDepts: true,
+                subordinates: true,
+                contracts: true,
+                documents: true,
+                ownedClients: true,
+                ownedLeads: true,
+                recordedInteractions: true,
+                managedProjects: true,
+                projectMemberships: true,
+                uploadedProjectDocs: true,
+                createdTasks: true,
+                taskAssignments: true,
+                assignedTasksByMe: true,
+                taskComments: true,
+                taskAttachments: true,
+                taskStatusChanges: true,
+                timesheetSubmissions: true,
+                workLogs: true,
+                timeSessions: true,
+                attendanceRecords: true,
+                leaveRequests: true,
+                correctionsSubject: true,
+                correctionsRequested: true,
+                approvalsRequested: true,
+                approvalsAssigned: true,
+                approvalsDecided: true,
+                incurredExpenses: true,
+              },
+            },
+          },
+        });
+        if (!existing) throw new NotFoundException('Employee not found.');
+
+        const linkedRoles = existing.user?.userRoles.map((ur) => ur.role.code) ?? [];
+        if (
+          linkedRoles.includes(RoleCode.SUPER_ADMIN) &&
+          !actor.roles.includes(RoleCode.SUPER_ADMIN)
+        ) {
+          throw new ForbiddenException({
+            code: 'SUPER_ADMIN_PROTECTED',
+            message: 'HR Admins cannot delete a Super Admin employee profile.',
+          });
+        }
+
+        if (existing.userId !== null) {
+          throw new ConflictException({
+            code: 'EMPLOYEE_LINKED_TO_USER',
+            message:
+              'Cannot permanently delete an employee linked to a User Account. Deactivate the employee instead.',
+          });
+        }
+
+        const totalRefs = Object.values(existing._count).reduce((sum, count) => sum + count, 0);
+        if (totalRefs > 0) {
+          throw new ConflictException({
+            code: 'EMPLOYEE_HAS_HISTORY',
+            message:
+              'Employee has historical attendance, timesheet, leave, project, client, approval, or document references and cannot be permanently deleted. Deactivate the employee instead.',
+          });
+        }
+
+        await tx.employee.delete({ where: { id } });
+
+        const audit = new AuditService(tx as unknown as PrismaService);
+        await audit.log({
+          actorUserId: actor.userId,
+          action: 'EMPLOYEE_DELETED',
+          entityType: 'Employee',
+          entityId: null,
+          beforeState: {
+            id: existing.id,
+            employeeCode: existing.employeeCode,
+            fullName: existing.fullName,
+            workEmail: existing.workEmail,
+          },
+        });
+
+        return { deleted: true, id };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   // -------------------------------------------------------------------------

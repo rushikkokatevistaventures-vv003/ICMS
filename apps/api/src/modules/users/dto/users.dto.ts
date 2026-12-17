@@ -32,6 +32,13 @@ export class CreateUserDto {
   employeeId?: string;
 }
 
+export class UpdateUserDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+}
+
 export class UpdateUserStatusDto {
   @ApiProperty({ enum: UserStatus })
   @IsEnum(UserStatus)

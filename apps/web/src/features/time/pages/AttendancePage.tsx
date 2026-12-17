@@ -1,4 +1,12 @@
-import { AttendanceStatus, PERMISSIONS, formatExactDuration } from '@icms/shared';
+import {
+  AttendanceStatus,
+  DEFAULT_OFFICE_HOURS_CONFIG,
+  PERMISSIONS,
+  formatExactDuration,
+  formatHhMmTo12Hour,
+  formatTimeDisplayInTimezone,
+  getTimeStringInTimezone,
+} from '@icms/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +26,7 @@ export function AttendancePage() {
   const [correctingId, setCorrectingId] = React.useState<string | null>(null);
   const [corrOut, setCorrOut] = React.useState('');
   const [corrReason, setCorrReason] = React.useState('');
+  const [nowTick, setNowTick] = React.useState(() => Date.now());
 
   const todayQuery = useQuery({
     queryKey: ['attendance', 'today'],
@@ -31,6 +40,7 @@ export function AttendancePage() {
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['attendance'] });
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] });
   };
 
   const checkIn = useMutation({ mutationFn: () => timeApi.checkIn(), onSuccess: refresh });
@@ -52,9 +62,44 @@ export function AttendancePage() {
     },
   });
 
+  const officeHours = todayQuery.data?.data.officeHours ?? DEFAULT_OFFICE_HOURS_CONFIG;
   const todayRec = todayQuery.data?.data.record;
   const openSess = todayRec?.sessions.find((s) => !s.effectiveCheckOutAt);
   const openBreak = openSess?.breakSessions.find((b) => !b.effectiveEndedAt);
+
+  // Anchor clock skew once per /attendance/today response without polling every second.
+  const serverSkewMs = React.useMemo(() => {
+    const serverNowIso = todayQuery.data?.data.serverNow;
+    if (!serverNowIso || !todayQuery.dataUpdatedAt) return 0;
+    return Date.parse(serverNowIso) - todayQuery.dataUpdatedAt;
+  }, [todayQuery.data?.data.serverNow, todayQuery.dataUpdatedAt]);
+
+  React.useEffect(() => {
+    if (!openSess) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [openSess]);
+
+  const estimatedServerNowMs = nowTick + serverSkewMs;
+  const liveElapsedSeconds = openSess
+    ? Math.max(
+        0,
+        Math.floor((estimatedServerNowMs - Date.parse(openSess.effectiveCheckInAt)) / 1000),
+      )
+    : 0;
+  const checkedInAtDisplay = openSess
+    ? formatTimeDisplayInTimezone(new Date(openSess.effectiveCheckInAt), officeHours.timezone)
+    : null;
+  const currentLocalHhMm = getTimeStringInTimezone(
+    new Date(estimatedServerNowMs),
+    officeHours.timezone,
+  );
+  const isPastOfficeEnd =
+    Boolean(openSess) &&
+    officeHours.officeEndNotificationsEnabled &&
+    currentLocalHhMm >= officeHours.officeEndTime;
+
   const err =
     checkIn.error ??
     startBreak.error ??
@@ -67,8 +112,11 @@ export function AttendancePage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Office Attendance</h1>
         <p className="text-sm text-muted-foreground">
-          Manual check-in/out with break tracking. Missing check-outs are flagged for HR correction
-          and never auto-invented.
+          Office Hours: {formatHhMmTo12Hour(officeHours.officeStartTime)} –{' '}
+          {formatHhMmTo12Hour(officeHours.officeEndTime)} ({officeHours.timezone})
+          {officeHours.enforceEarlyCheckInRestriction
+            ? ` • Early check-in restricted before ${formatHhMmTo12Hour(officeHours.officeStartTime)}`
+            : ''}
         </p>
       </div>
 
@@ -78,13 +126,41 @@ export function AttendancePage() {
         </div>
       )}
 
+      {isPastOfficeEnd && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+          <span>
+            Office hours ended at {formatHhMmTo12Hour(officeHours.officeEndTime)} (
+            {officeHours.timezone}). Your session remains checked in until you check out manually.
+          </span>
+          {!openBreak && (
+            <Button size="sm" onClick={() => checkOut.mutate()} disabled={checkOut.isPending}>
+              Check Out Now
+            </Button>
+          )}
+        </div>
+      )}
+
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
-            <CardTitle>Today ({todayQuery.data?.data.attendanceDate ?? 'IST'})</CardTitle>
+            <CardTitle>
+              Today ({todayQuery.data?.data.attendanceDate ?? officeHours.timezone})
+            </CardTitle>
+            {openSess && checkedInAtDisplay && (
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-sm">
+                <span className="font-mono text-lg font-bold text-foreground">
+                  {formatExactDuration(liveElapsedSeconds)}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Checked in at {checkedInAtDisplay}
+                </span>
+              </div>
+            )}
           </div>
           <Badge variant={todayRec?.status === AttendanceStatus.CHECKED_IN ? 'success' : 'outline'}>
-            {todayRec?.status ?? 'NOT CHECKED IN'}
+            {todayRec?.status === AttendanceStatus.CHECKED_IN
+              ? 'CHECKED IN'
+              : (todayRec?.status ?? 'NOT CHECKED IN')}
           </Badge>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-4">

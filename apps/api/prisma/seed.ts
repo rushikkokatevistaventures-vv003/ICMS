@@ -5,7 +5,6 @@ import {
   BillingModel,
   ClientStatus,
   ContractStatus,
-  DEFAULT_ROLE_PERMISSIONS,
   DeliverableStatus,
   EmploymentStatus,
   EmploymentType,
@@ -17,7 +16,6 @@ import {
   LeaveDurationType,
   LeaveRequestStatus,
   MilestoneStatus,
-  PERMISSIONS,
   ProjectStatus,
   RoleCode,
   TaskPriority,
@@ -30,6 +28,7 @@ import { PrismaClient } from '@prisma/client';
 import argon2 from 'argon2';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { syncSystemMetadata } from '../src/modules/users/seed-metadata.util';
 
 function loadRootEnvIfNeeded(): void {
   if (process.env.DATABASE_URL && process.env.DIRECT_URL) return;
@@ -60,122 +59,8 @@ if (!process.env.DIRECT_URL && process.env.DATABASE_URL) {
 
 const prisma = new PrismaClient();
 
-const ROLE_META: Record<RoleCode, { name: string; description: string }> = {
-  [RoleCode.SUPER_ADMIN]: {
-    name: 'Super Admin',
-    description:
-      'Full platform configuration, user provisioning, audit logs, and fallback approvals.',
-  },
-  [RoleCode.HR_ADMIN]: {
-    name: 'HR / Admin',
-    description: 'Employee lifecycle, contracts, attendance oversight, and leave approvals.',
-  },
-  [RoleCode.PROJECT_MANAGER]: {
-    name: 'Project Manager',
-    description: 'Assigned projects, team allocation, task delivery, and timesheet approvals.',
-  },
-  [RoleCode.EMPLOYEE]: {
-    name: 'Employee',
-    description: 'Self-service attendance, time tracking, tasks, and leave requests.',
-  },
-  [RoleCode.FINANCE]: {
-    name: 'Finance',
-    description:
-      'Project budgets, expenses, billing configurations, quotations, invoices, and payments.',
-  },
-};
-
-const LEAVE_TYPES: Array<{ code: LeaveCategory; name: string }> = [
-  { code: LeaveCategory.CASUAL, name: 'Casual Leave' },
-  { code: LeaveCategory.SICK, name: 'Sick Leave' },
-  { code: LeaveCategory.PAID, name: 'Paid Leave' },
-  { code: LeaveCategory.UNPAID, name: 'Unpaid Leave' },
-  { code: LeaveCategory.EMERGENCY, name: 'Emergency Leave' },
-  { code: LeaveCategory.OTHER, name: 'Other Leave' },
-];
-
 async function seedSystemMetadata() {
-  for (const key of Object.values(PERMISSIONS)) {
-    const [moduleName] = key.split(':');
-    await prisma.permission.upsert({
-      where: { key },
-      update: { module: moduleName ?? 'system' },
-      create: {
-        key,
-        module: moduleName ?? 'system',
-        description: `Permission ${key}`,
-      },
-    });
-  }
-
-  const allPermissions = await prisma.permission.findMany();
-  const permIdByKey = new Map(allPermissions.map((p) => [p.key, p.id]));
-
-  for (const roleCode of Object.values(RoleCode)) {
-    const meta = ROLE_META[roleCode];
-    const role = await prisma.role.upsert({
-      where: { code: roleCode },
-      update: { name: meta.name, description: meta.description },
-      create: {
-        code: roleCode,
-        name: meta.name,
-        description: meta.description,
-        isSystem: true,
-      },
-    });
-
-    const allowedPermIds: string[] = [];
-    for (const key of DEFAULT_ROLE_PERMISSIONS[roleCode]) {
-      const permissionId = permIdByKey.get(key);
-      if (!permissionId) continue;
-      allowedPermIds.push(permissionId);
-      await prisma.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId: role.id, permissionId } },
-        update: {},
-        create: { roleId: role.id, permissionId },
-      });
-    }
-
-    await prisma.rolePermission.deleteMany({
-      where: {
-        roleId: role.id,
-        permissionId: { notIn: allowedPermIds },
-      },
-    });
-  }
-
-  for (const lt of LEAVE_TYPES) {
-    await prisma.leaveType.upsert({
-      where: { code: lt.code },
-      update: { name: lt.name },
-      create: { code: lt.code, name: lt.name, isActive: true },
-    });
-  }
-
-  await prisma.companySetting.upsert({
-    where: { key: 'timezone' },
-    update: {},
-    create: {
-      key: 'timezone',
-      value: 'Asia/Kolkata',
-      description: 'Primary business timezone for attendance and weekly timesheets',
-    },
-  });
-
-  const defaultMfaPolicy =
-    process.env.NODE_ENV === 'production'
-      ? { mode: 'OPTIONAL', mandatoryRoles: [] }
-      : { mode: 'OPTIONAL', mandatoryRoles: [] };
-
-  await prisma.companySetting.upsert({
-    where: { key: 'security.mfa_policy' },
-    update: {},
-    create: {
-      key: 'security.mfa_policy',
-      value: defaultMfaPolicy,
-      description: 'Company-wide MFA enforcement policy (OPTIONAL by default)',
-    },
-  });
+  await syncSystemMetadata(prisma as never);
 }
 
 /**

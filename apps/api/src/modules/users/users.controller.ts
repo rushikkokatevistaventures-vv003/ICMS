@@ -7,6 +7,7 @@ import { AuthContext } from '../../common/types/auth-context';
 import {
   CreateUserDto,
   UpdateMfaPolicyDto,
+  UpdateUserDto,
   UpdateUserRolesDto,
   UpdateUserStatusDto,
 } from './dto/users.dto';
@@ -34,8 +35,8 @@ export class UsersController {
   @Get('users')
   @RequirePermissions(PERMISSIONS.USERS_READ)
   @ApiOperation({ summary: 'List all local user accounts with roles and MFA status' })
-  listUsers() {
-    return this.usersService.listUsers();
+  listUsers(@CurrentUser() actor: AuthContext) {
+    return this.usersService.listUsers(actor);
   }
 
   @Post('users')
@@ -43,6 +44,27 @@ export class UsersController {
   @ApiOperation({ summary: 'Provision a new local user account (admin-controlled)' })
   createUser(@CurrentUser() actor: AuthContext, @Body() dto: CreateUserDto) {
     return this.usersService.createUser(actor, dto);
+  }
+
+  @Patch('users/:id')
+  @RequirePermissions(PERMISSIONS.USERS_MANAGE)
+  @ApiOperation({ summary: 'Update permitted user account details (email)' })
+  updateUser(
+    @CurrentUser() actor: AuthContext,
+    @Param('id') id: string,
+    @Body() dto: UpdateUserDto,
+  ) {
+    return this.usersService.updateUser(actor, id, dto);
+  }
+
+  @Delete('users/:id')
+  @RequirePermissions(PERMISSIONS.USERS_MANAGE)
+  @ApiOperation({
+    summary:
+      'Controlled deletion of unlinked user accounts without historical references (prefers disable)',
+  })
+  deleteUser(@CurrentUser() actor: AuthContext, @Param('id') id: string) {
+    return this.usersService.deleteUser(actor, id);
   }
 
   @Patch('users/:id/status')
@@ -75,7 +97,7 @@ export class UsersController {
   }
 
   @Post('users/:id/mfa/reset')
-  @RequirePermissions(PERMISSIONS.USERS_MANAGE)
+  @RequirePermissions(PERMISSIONS.SETTINGS_MANAGE)
   @ApiOperation({
     summary:
       'Reset user MFA enrollment, revoke sessions, and force clean re-enrollment on next login',

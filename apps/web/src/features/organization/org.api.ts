@@ -78,6 +78,13 @@ export const orgApi = {
   listDepartments: () => apiFetch<Department[]>('/departments'),
   createDepartment: (payload: { code: string; name: string }) =>
     apiFetch<Department>('/departments', { method: 'POST', body: JSON.stringify(payload) }),
+  updateDepartment: (
+    id: string,
+    payload: { name?: string; headEmployeeId?: string | null; isActive?: boolean },
+  ) =>
+    apiFetch<Department>(`/departments/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteDepartment: (id: string) =>
+    apiFetch<{ deleted: boolean; id: string }>(`/departments/${id}`, { method: 'DELETE' }),
   listDesignations: () => apiFetch<Designation[]>('/designations'),
   createDesignation: (payload: { title: string; level?: number }) =>
     apiFetch<Designation>('/designations', { method: 'POST', body: JSON.stringify(payload) }),
@@ -107,6 +114,24 @@ export const orgApi = {
     departmentId?: string;
     designationId?: string;
   }) => apiFetch<EmployeeSummary>('/employees', { method: 'POST', body: JSON.stringify(payload) }),
+  updateEmployee: (
+    id: string,
+    payload: {
+      fullName?: string;
+      personalEmail?: string | null;
+      phone?: string | null;
+      departmentId?: string | null;
+      designationId?: string | null;
+      employmentType?: EmploymentType;
+      employmentStatus?: EmploymentStatus;
+    },
+  ) =>
+    apiFetch<EmployeeSummary>(`/employees/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteEmployee: (id: string) =>
+    apiFetch<{ deleted: boolean; id: string }>(`/employees/${id}`, { method: 'DELETE' }),
   listContracts: (employeeId: string) =>
     apiFetch<EmploymentContract[]>(`/employees/${employeeId}/contracts`),
   createContract: (

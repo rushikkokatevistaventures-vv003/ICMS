@@ -67,6 +67,11 @@ export const adminApi = {
     employeeId?: string;
   }) =>
     apiFetch<CreateUserResponse>('/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUser: (id: string, payload: { email: string }) =>
+    apiFetch(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  updateUserRoles: (id: string, roleIds: string[]) =>
+    apiFetch(`/admin/users/${id}/roles`, { method: 'PUT', body: JSON.stringify({ roleIds }) }),
+  deleteUser: (id: string) => apiFetch(`/admin/users/${id}`, { method: 'DELETE' }),
   updateUserStatus: (id: string, status: UserStatus) =>
     apiFetch(`/admin/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   revokeUserSessions: (id: string) => apiFetch(`/admin/users/${id}/sessions`, { method: 'DELETE' }),

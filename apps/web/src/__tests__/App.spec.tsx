@@ -1,6 +1,6 @@
 import { DEFAULT_ROLE_PERMISSIONS, RoleCode, SessionAuthState } from '@icms/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
@@ -781,4 +781,411 @@ describe('ICMS Web Auth & Permission-Gated Navigation', () => {
     expect(screen.getByText('No linked employee')).toBeInTheDocument();
   });
 
+  it('renders live Attendance check-in timer in company timezone, updates every second, and stops after manual checkout', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-17T13:35:00.000Z')); // 19:05 IST
+
+    let checkedOut = false;
+    let todayFetchCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u1',
+                sessionId: 's1',
+                email: 'member@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.EMPLOYEE],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.EMPLOYEE],
+                employeeId: 'e1',
+                employeeCode: 'VV-001',
+                fullName: 'Member User',
+              },
+              meta: { timestamp: '2026-12-17T13:35:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/attendance/today')) {
+        todayFetchCount += 1;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                attendanceDate: '2026-12-17',
+                serverNow: '2026-12-17T13:35:00.000Z',
+                officeHours: {
+                  officeStartTime: '10:00',
+                  officeEndTime: '19:00',
+                  timezone: 'Asia/Kolkata',
+                  enforceEarlyCheckInRestriction: false,
+                  officeEndNotificationsEnabled: true,
+                },
+                record: {
+                  id: 'rec-1',
+                  attendanceDate: '2026-12-17T00:00:00.000Z',
+                  status: checkedOut ? 'CHECKED_OUT' : 'CHECKED_IN',
+                  isIncomplete: false,
+                  totalOfficeSeconds: checkedOut ? 32700 : 0,
+                  totalBreakSeconds: 0,
+                  netOfficeSeconds: checkedOut ? 32700 : 0,
+                  sessions: [
+                    {
+                      id: 'sess-att-1',
+                      originalCheckInAt: '2026-12-17T04:30:00.000Z', // 10:00 AM IST
+                      originalCheckOutAt: checkedOut ? '2026-12-17T13:35:00.000Z' : null,
+                      effectiveCheckInAt: '2026-12-17T04:30:00.000Z',
+                      effectiveCheckOutAt: checkedOut ? '2026-12-17T13:35:00.000Z' : null,
+                      isCorrected: false,
+                      breakSessions: [],
+                    },
+                  ],
+                },
+              },
+              meta: { timestamp: '2026-12-17T13:35:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/attendance/check-out') && init?.method === 'POST') {
+        checkedOut = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { status: 'CHECKED_OUT' },
+              meta: { timestamp: '2026-12-17T13:35:05.000Z' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [],
+            meta: { timestamp: '2026-12-17T13:35:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    const attClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={attClient}>
+        <MemoryRouter initialEntries={['/time/attendance']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 10:00 AM IST -> 19:05:00 IST = 09:05:00 elapsed
+    expect(await screen.findByText('09:05:00')).toBeInTheDocument();
+    expect(screen.getByText('Checked in at 10:00 AM')).toBeInTheDocument();
+    expect(screen.getByText('CHECKED IN')).toBeInTheDocument();
+    expect(screen.getByText(/Office hours ended at 7:00 PM/i)).toBeInTheDocument();
+
+    const initialFetches = todayFetchCount;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.getByText('09:05:05')).toBeInTheDocument();
+    expect(todayFetchCount).toBe(initialFetches);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Out' }));
+    expect(await screen.findByText('CHECKED_OUT')).toBeInTheDocument();
+    expect(screen.queryByText(/Checked in at/i)).not.toBeInTheDocument();
+
+    vi.useRealTimers();
+  });
+
+  it('hides MFA policy, audit logs, and SUPER_ADMIN role option from HR_ADMIN while showing Office Hours config', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u-hr',
+                sessionId: 's-hr',
+                email: 'hr@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.HR_ADMIN],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.HR_ADMIN],
+                employeeId: 'e-hr',
+                employeeCode: 'HR-001',
+                fullName: 'HR User',
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/users')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'u-emp',
+                  email: 'member@company.com',
+                  status: 'ACTIVE',
+                  mustChangePassword: false,
+                  lastLoginAt: null,
+                  mfaEnabled: false,
+                  employee: { id: 'e1', employeeCode: 'VV-001', fullName: 'Member One' },
+                  roles: [{ id: 'r2', code: RoleCode.EMPLOYEE, name: 'Employee' }],
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/roles')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'r1',
+                  code: RoleCode.SUPER_ADMIN,
+                  name: 'Super Admin',
+                  description: null,
+                  permissions: [],
+                },
+                {
+                  id: 'r2',
+                  code: RoleCode.EMPLOYEE,
+                  name: 'Employee',
+                  description: null,
+                  permissions: [],
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/attendance/office-hours')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                officeStartTime: '10:00',
+                officeEndTime: '19:00',
+                timezone: 'Asia/Kolkata',
+                enforceEarlyCheckInRestriction: false,
+                officeEndNotificationsEnabled: true,
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [],
+            meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    const hrClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={hrClient}>
+        <MemoryRouter initialEntries={['/admin/users']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('member@company.com')).toBeInTheDocument();
+    expect(screen.getByText('Company Office Hours & Attendance Rules')).toBeInTheDocument();
+    expect(screen.queryByText('Company MFA Enforcement Policy')).not.toBeInTheDocument();
+    expect(screen.queryByText('Recent Security & System Audit Logs')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('checkbox', { name: 'Employee (EMPLOYEE)' })).toBeChecked();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Super Admin (SUPER_ADMIN)' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('preserves multiple assigned roles when editing a user account', async () => {
+    const putPayloads: Array<{ roleIds?: string[] }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u-super',
+                sessionId: 's-super',
+                email: 'super@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.SUPER_ADMIN],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.SUPER_ADMIN],
+                employeeId: null,
+                employeeCode: null,
+                fullName: 'Super User',
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/users') && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'u-multi',
+                  email: 'multi@company.com',
+                  status: 'ACTIVE',
+                  mustChangePassword: false,
+                  lastLoginAt: null,
+                  mfaEnabled: false,
+                  employee: null,
+                  roles: [
+                    { id: 'r2', code: RoleCode.EMPLOYEE, name: 'Employee' },
+                    { id: 'r3', code: RoleCode.FINANCE, name: 'Finance' },
+                  ],
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/roles')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'r1',
+                  code: RoleCode.SUPER_ADMIN,
+                  name: 'Super Admin',
+                  description: null,
+                  permissions: [],
+                },
+                {
+                  id: 'r2',
+                  code: RoleCode.EMPLOYEE,
+                  name: 'Employee',
+                  description: null,
+                  permissions: [],
+                },
+                {
+                  id: 'r3',
+                  code: RoleCode.FINANCE,
+                  name: 'Finance',
+                  description: null,
+                  permissions: [],
+                },
+                {
+                  id: 'r4',
+                  code: RoleCode.PROJECT_MANAGER,
+                  name: 'Project Manager',
+                  description: null,
+                  permissions: [],
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/users/u-multi/roles') && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body)) as { roleIds?: string[] });
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { id: 'u-multi' },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: url.includes('office-hours')
+              ? {
+                  officeStartTime: '10:00',
+                  officeEndTime: '19:00',
+                  timezone: 'Asia/Kolkata',
+                  enforceEarlyCheckInRestriction: false,
+                  officeEndNotificationsEnabled: true,
+                }
+              : url.includes('mfa-policy')
+                ? { mode: 'OPTIONAL', mandatoryRoles: [] }
+                : [],
+            meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/admin/users']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('multi@company.com')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+
+    const empBox = screen.getByRole('checkbox', { name: 'Employee (EMPLOYEE)' });
+    const finBox = screen.getByRole('checkbox', { name: 'Finance (FINANCE)' });
+    const pmBox = screen.getByRole('checkbox', { name: 'Project Manager (PROJECT_MANAGER)' });
+
+    expect(empBox).toBeChecked();
+    expect(finBox).toBeChecked();
+    expect(pmBox).not.toBeChecked();
+
+    fireEvent.click(pmBox);
+    expect(pmBox).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => {
+      expect(putPayloads).toHaveLength(1);
+    });
+    expect(putPayloads[0]?.roleIds).toEqual(expect.arrayContaining(['r2', 'r3', 'r4']));
+    expect(putPayloads[0]?.roleIds).toHaveLength(3);
+  });
 });

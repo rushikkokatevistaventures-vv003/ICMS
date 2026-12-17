@@ -56,13 +56,23 @@ export class OrganizationController {
 
   @Patch('departments/:id')
   @RequirePermissions(PERMISSIONS.ORG_MANAGE)
-  @ApiOperation({ summary: 'Update department' })
+  @ApiOperation({ summary: 'Update or deactivate department' })
   updateDepartment(
     @CurrentUser() actor: AuthContext,
     @Param('id') id: string,
     @Body() dto: UpdateDepartmentDto,
   ) {
     return this.orgService.updateDepartment(actor, id, dto);
+  }
+
+  @Delete('departments/:id')
+  @RequirePermissions(PERMISSIONS.ORG_DELETE)
+  @ApiOperation({
+    summary:
+      'Controlled deletion of empty departments without employee references (prefers deactivation)',
+  })
+  deleteDepartment(@CurrentUser() actor: AuthContext, @Param('id') id: string) {
+    return this.orgService.deleteDepartment(actor, id);
   }
 
   // Designations
@@ -123,13 +133,23 @@ export class OrganizationController {
 
   @Patch('employees/:id')
   @RequirePermissions(PERMISSIONS.EMPLOYEES_UPDATE)
-  @ApiOperation({ summary: 'Update employee profile' })
+  @ApiOperation({ summary: 'Update or deactivate employee profile' })
   updateEmployee(
     @CurrentUser() actor: AuthContext,
     @Param('id') id: string,
     @Body() dto: UpdateEmployeeDto,
   ) {
     return this.orgService.updateEmployee(actor, id, dto);
+  }
+
+  @Delete('employees/:id')
+  @RequirePermissions(PERMISSIONS.EMPLOYEES_DELETE)
+  @ApiOperation({
+    summary:
+      'Controlled deletion of unlinked employees without operational history (prefers deactivation)',
+  })
+  deleteEmployee(@CurrentUser() actor: AuthContext, @Param('id') id: string) {
+    return this.orgService.deleteEmployee(actor, id);
   }
 
   // Contracts

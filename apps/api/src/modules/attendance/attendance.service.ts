@@ -11,15 +11,20 @@ import {
   CorrectionType,
   PERMISSIONS,
   RoleCode,
-  toIstDateString,
+  formatHhMmTo12Hour,
+  formatTimeDisplayInTimezone,
+  getTimeStringInTimezone,
+  toDateStringInTimezone,
 } from '@icms/shared';
 import { Prisma } from '@prisma/client';
 import { AuthContext } from '../../common/types/auth-context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { AuditService } from '../audit/audit.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { calculateAttendanceDurations } from './attendance-math.util';
 import { AttendanceRecordsQueryDto, RequestAttendanceCorrectionDto } from './dto/attendance.dto';
+import { OfficeHoursService } from './office-hours.service';
 
 @Injectable()
 export class AttendanceService {
@@ -27,6 +32,8 @@ export class AttendanceService {
     private readonly prisma: PrismaService,
     private readonly approvalsService: ApprovalsService,
     private readonly audit: AuditService,
+    private readonly officeHoursService: OfficeHoursService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private assertEmployeeActor(actor: AuthContext): string {
@@ -40,15 +47,21 @@ export class AttendanceService {
   }
 
   /**
-   * Flags any unclosed AttendanceRecords from previous IST dates as incomplete
+   * Flags any unclosed AttendanceRecords from previous company-timezone dates as incomplete
    * without inventing or modifying check-out timestamps.
+   *
+   * Single-calendar-day limitation: ICMS attendance records are keyed per company-timezone
+   * calendar date (`employeeId_attendanceDate`) and there is no automatic checkout. Any open
+   * session that crosses midnight into the next company-timezone date is marked `INCOMPLETE`
+   * here and requires manual HR correction rather than automatic overnight splitting.
    */
-  async flagStaleIncompleteRecords(employeeId?: string): Promise<void> {
-    const todayIst = new Date(toIstDateString(new Date()));
+  async flagStaleIncompleteRecords(employeeId?: string, timeZone?: string): Promise<void> {
+    const tz = timeZone ?? (await this.officeHoursService.getOfficeHours()).timezone;
+    const todayLocal = new Date(toDateStringInTimezone(new Date(), tz));
     await this.prisma.attendanceRecord.updateMany({
       where: {
         ...(employeeId ? { employeeId } : {}),
-        attendanceDate: { lt: todayIst },
+        attendanceDate: { lt: todayLocal },
         isIncomplete: false,
         sessions: {
           some: { effectiveCheckOutAt: null },
@@ -63,9 +76,12 @@ export class AttendanceService {
 
   async getToday(auth: AuthContext) {
     const employeeId = this.assertEmployeeActor(auth);
-    await this.flagStaleIncompleteRecords(employeeId);
+    const officeHours = await this.officeHoursService.getOfficeHours();
+    await this.flagStaleIncompleteRecords(employeeId, officeHours.timezone);
 
-    const todayDate = new Date(toIstDateString(new Date()));
+    const now = new Date();
+    const attendanceDateStr = toDateStringInTimezone(now, officeHours.timezone);
+    const todayDate = new Date(attendanceDateStr);
     const record = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
       include: {
@@ -76,62 +92,99 @@ export class AttendanceService {
       },
     });
 
+    if (
+      record &&
+      officeHours.officeEndNotificationsEnabled &&
+      (record.status === AttendanceStatus.CHECKED_IN ||
+        record.status === AttendanceStatus.ON_BREAK) &&
+      record.sessions.some((s) => s.effectiveCheckOutAt === null)
+    ) {
+      await this.notifications.ensureOfficeEndReminderForUser(auth.userId, now);
+    }
+
     return {
-      attendanceDate: toIstDateString(new Date()),
-      serverNow: new Date().toISOString(),
+      attendanceDate: attendanceDateStr,
+      serverNow: now.toISOString(),
+      officeHours,
       record,
     };
   }
 
   async checkIn(auth: AuthContext) {
     const employeeId = this.assertEmployeeActor(auth);
-    await this.flagStaleIncompleteRecords(employeeId);
+    const officeHours = await this.officeHoursService.getOfficeHours();
+    await this.flagStaleIncompleteRecords(employeeId, officeHours.timezone);
 
     const now = new Date();
-    const todayDate = new Date(toIstDateString(now));
-
-    const existing = await this.prisma.attendanceRecord.findUnique({
-      where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
-      include: { sessions: true },
-    });
-
-    if (existing?.sessions.some((s) => s.effectiveCheckOutAt === null)) {
-      throw new ConflictException({
-        code: 'ALREADY_CHECKED_IN',
-        message: 'You already have an active check-in session today.',
+    const currentLocalTime = getTimeStringInTimezone(now, officeHours.timezone);
+    if (
+      officeHours.enforceEarlyCheckInRestriction &&
+      currentLocalTime < officeHours.officeStartTime
+    ) {
+      throw new ForbiddenException({
+        code: 'EARLY_CHECK_IN_RESTRICTED',
+        message: `Check-in is not available before ${formatHhMmTo12Hour(officeHours.officeStartTime)} (${officeHours.timezone}). Current company time is ${formatTimeDisplayInTimezone(now, officeHours.timezone)}.`,
       });
     }
 
-    const record = await this.prisma.$transaction(async (tx) => {
-      const rec = await tx.attendanceRecord.upsert({
-        where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
-        create: {
-          employeeId,
-          attendanceDate: todayDate,
-          status: AttendanceStatus.CHECKED_IN,
-          isIncomplete: false,
-        },
-        update: {
-          status: AttendanceStatus.CHECKED_IN,
-          isIncomplete: false,
-        },
-      });
+    const todayDate = new Date(toDateStringInTimezone(now, officeHours.timezone));
 
-      await tx.attendanceSession.create({
-        data: {
-          attendanceRecordId: rec.id,
-          originalCheckInAt: now,
-          effectiveCheckInAt: now,
-        },
-      });
+    let record;
+    try {
+      record = await this.prisma.$transaction(
+        async (tx) => {
+          const existing = await tx.attendanceRecord.findUnique({
+            where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
+            include: { sessions: true },
+          });
 
-      return tx.attendanceRecord.findUnique({
-        where: { id: rec.id },
-        include: {
-          sessions: { include: { breakSessions: true }, orderBy: { createdAt: 'asc' } },
+          if (existing?.sessions.some((s) => s.effectiveCheckOutAt === null)) {
+            throw new ConflictException({
+              code: 'ALREADY_CHECKED_IN',
+              message: 'You already have an active check-in session today.',
+            });
+          }
+
+          const rec = await tx.attendanceRecord.upsert({
+            where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
+            create: {
+              employeeId,
+              attendanceDate: todayDate,
+              status: AttendanceStatus.CHECKED_IN,
+              isIncomplete: false,
+            },
+            update: {
+              status: AttendanceStatus.CHECKED_IN,
+              isIncomplete: false,
+            },
+          });
+
+          await tx.attendanceSession.create({
+            data: {
+              attendanceRecordId: rec.id,
+              originalCheckInAt: now,
+              effectiveCheckInAt: now,
+            },
+          });
+
+          return tx.attendanceRecord.findUnique({
+            where: { id: rec.id },
+            include: {
+              sessions: { include: { breakSessions: true }, orderBy: { createdAt: 'asc' } },
+            },
+          });
         },
-      });
-    });
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034') {
+        throw new ConflictException({
+          code: 'ALREADY_CHECKED_IN',
+          message: 'Concurrent check-in detected. Please refresh your attendance status.',
+        });
+      }
+      throw err;
+    }
 
     await this.audit.log({
       actorUserId: auth.userId,
@@ -145,7 +198,8 @@ export class AttendanceService {
 
   async startBreak(auth: AuthContext) {
     const employeeId = this.assertEmployeeActor(auth);
-    const todayDate = new Date(toIstDateString(new Date()));
+    const officeHours = await this.officeHoursService.getOfficeHours();
+    const todayDate = new Date(toDateStringInTimezone(new Date(), officeHours.timezone));
 
     const record = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
@@ -185,7 +239,8 @@ export class AttendanceService {
 
   async endBreak(auth: AuthContext) {
     const employeeId = this.assertEmployeeActor(auth);
-    const todayDate = new Date(toIstDateString(new Date()));
+    const officeHours = await this.officeHoursService.getOfficeHours();
+    const todayDate = new Date(toDateStringInTimezone(new Date(), officeHours.timezone));
 
     const record = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
@@ -240,64 +295,84 @@ export class AttendanceService {
 
   async checkOut(auth: AuthContext) {
     const employeeId = this.assertEmployeeActor(auth);
-    const todayDate = new Date(toIstDateString(new Date()));
-
-    const record = await this.prisma.attendanceRecord.findUnique({
-      where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
-      include: { sessions: { include: { breakSessions: true } } },
-    });
-
-    const openSession = record?.sessions.find((s) => s.effectiveCheckOutAt === null);
-    if (!record || !openSession) {
-      throw new BadRequestException({
-        code: 'NOT_CHECKED_IN',
-        message: 'No active check-in session found for today.',
-      });
-    }
-
-    if (openSession.breakSessions.some((b) => b.effectiveEndedAt === null)) {
-      throw new BadRequestException({
-        code: 'OPEN_BREAK_EXISTS',
-        message: 'End your active break before checking out.',
-      });
-    }
-
+    const officeHours = await this.officeHoursService.getOfficeHours();
+    const todayDate = new Date(toDateStringInTimezone(new Date(), officeHours.timezone));
     const now = new Date();
 
-    const updatedRecord = await this.prisma.$transaction(async (tx) => {
-      await tx.attendanceSession.update({
-        where: { id: openSession.id },
-        data: {
-          originalCheckOutAt: now,
-          effectiveCheckOutAt: now,
-        },
-      });
+    let updatedRecord;
+    try {
+      updatedRecord = await this.prisma.$transaction(
+        async (tx) => {
+          const record = await tx.attendanceRecord.findUnique({
+            where: { employeeId_attendanceDate: { employeeId, attendanceDate: todayDate } },
+            include: { sessions: { include: { breakSessions: true } } },
+          });
 
-      const sessionsForMath = record.sessions.map((s) =>
-        s.id === openSession.id ? { ...s, effectiveCheckOutAt: now } : s,
+          const openSession = record?.sessions.find((s) => s.effectiveCheckOutAt === null);
+          if (!record || !openSession) {
+            throw new BadRequestException({
+              code: 'NOT_CHECKED_IN',
+              message: 'No active check-in session found for today.',
+            });
+          }
+
+          if (openSession.breakSessions.some((b) => b.effectiveEndedAt === null)) {
+            throw new BadRequestException({
+              code: 'OPEN_BREAK_EXISTS',
+              message: 'End your active break before checking out.',
+            });
+          }
+
+          const closed = await tx.attendanceSession.updateMany({
+            where: { id: openSession.id, effectiveCheckOutAt: null },
+            data: {
+              originalCheckOutAt: now,
+              effectiveCheckOutAt: now,
+            },
+          });
+          if (closed.count !== 1) {
+            throw new ConflictException({
+              code: 'CONCURRENT_CHECK_OUT',
+              message: 'Attendance session was already checked out.',
+            });
+          }
+
+          const sessionsForMath = record.sessions.map((s) =>
+            s.id === openSession.id ? { ...s, effectiveCheckOutAt: now } : s,
+          );
+          const durations = calculateAttendanceDurations(sessionsForMath);
+
+          return tx.attendanceRecord.update({
+            where: { id: record.id },
+            data: {
+              status: AttendanceStatus.CHECKED_OUT,
+              isIncomplete: false,
+              totalOfficeSeconds: durations.totalOfficeSeconds,
+              totalBreakSeconds: durations.totalBreakSeconds,
+              netOfficeSeconds: durations.netOfficeSeconds,
+            },
+            include: {
+              sessions: { include: { breakSessions: true }, orderBy: { createdAt: 'asc' } },
+            },
+          });
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       );
-      const durations = calculateAttendanceDurations(sessionsForMath);
-
-      return tx.attendanceRecord.update({
-        where: { id: record.id },
-        data: {
-          status: AttendanceStatus.CHECKED_OUT,
-          isIncomplete: false,
-          totalOfficeSeconds: durations.totalOfficeSeconds,
-          totalBreakSeconds: durations.totalBreakSeconds,
-          netOfficeSeconds: durations.netOfficeSeconds,
-        },
-        include: {
-          sessions: { include: { breakSessions: true }, orderBy: { createdAt: 'asc' } },
-        },
-      });
-    });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034') {
+        throw new ConflictException({
+          code: 'CONCURRENT_CHECK_OUT',
+          message: 'Concurrent check-out detected. Please refresh your attendance status.',
+        });
+      }
+      throw err;
+    }
 
     await this.audit.log({
       actorUserId: auth.userId,
       action: 'ATTENDANCE_CHECK_OUT',
       entityType: 'AttendanceRecord',
-      entityId: record.id,
+      entityId: updatedRecord.id,
       afterState: {
         totalOfficeSeconds: updatedRecord.totalOfficeSeconds,
         totalBreakSeconds: updatedRecord.totalBreakSeconds,

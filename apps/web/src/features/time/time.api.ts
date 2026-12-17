@@ -4,6 +4,7 @@ import {
   AttendanceStatus,
   LeaveDurationType,
   LeaveRequestStatus,
+  OfficeHoursConfig,
   TimesheetStatus,
   WorkLogEntryMode,
   WorkLogStatus,
@@ -185,11 +186,20 @@ export const timeApi = {
       }>
     >('/timesheets/team'),
 
-  // Attendance
+  // Attendance & Office Hours
+  getOfficeHours: () => apiFetch<OfficeHoursConfig>('/attendance/office-hours'),
+  updateOfficeHours: (payload: OfficeHoursConfig) =>
+    apiFetch<OfficeHoursConfig>('/attendance/office-hours', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   getTodayAttendance: () =>
-    apiFetch<{ attendanceDate: string; serverNow: string; record: AttendanceRecordItem | null }>(
-      '/attendance/today',
-    ),
+    apiFetch<{
+      attendanceDate: string;
+      serverNow: string;
+      officeHours?: OfficeHoursConfig;
+      record: AttendanceRecordItem | null;
+    }>('/attendance/today'),
   checkIn: () => apiFetch('/attendance/check-in', { method: 'POST' }),
   startBreak: () => apiFetch('/attendance/break/start', { method: 'POST' }),
   endBreak: () => apiFetch('/attendance/break/end', { method: 'POST' }),

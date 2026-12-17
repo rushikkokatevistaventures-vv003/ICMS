@@ -1,16 +1,39 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PERMISSIONS } from '@icms/shared';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { AuthContext } from '../../common/types/auth-context';
 import { AttendanceService } from './attendance.service';
-import { AttendanceRecordsQueryDto, RequestAttendanceCorrectionDto } from './dto/attendance.dto';
+import {
+  AttendanceRecordsQueryDto,
+  RequestAttendanceCorrectionDto,
+  UpdateOfficeHoursDto,
+} from './dto/attendance.dto';
+import { OfficeHoursService } from './office-hours.service';
 
 @ApiTags('Attendance')
 @Controller('attendance')
 export class AttendanceController {
-  constructor(private readonly attendanceService: AttendanceService) {}
+  constructor(
+    private readonly attendanceService: AttendanceService,
+    private readonly officeHoursService: OfficeHoursService,
+  ) {}
+
+  @Get('office-hours')
+  @ApiOperation({ summary: 'Get configured company office hours and timezone' })
+  getOfficeHours() {
+    return this.officeHoursService.getOfficeHours();
+  }
+
+  @Put('office-hours')
+  @RequirePermissions(PERMISSIONS.OFFICE_HOURS_MANAGE)
+  @ApiOperation({
+    summary: 'Update company office hours, timezone, early check-in rule, and reminder toggle',
+  })
+  updateOfficeHours(@CurrentUser() actor: AuthContext, @Body() dto: UpdateOfficeHoursDto) {
+    return this.officeHoursService.updateOfficeHours(actor.userId, dto);
+  }
 
   @Get('today')
   @RequirePermissions(PERMISSIONS.ATTENDANCE_OWN)

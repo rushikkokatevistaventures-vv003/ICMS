@@ -24,6 +24,27 @@ import {
   UpdateEmployeeDto,
 } from './dto/organization.dto';
 
+export type EmployeeLinkPreviewStatus =
+  | 'WILL_LINK'
+  | 'NO_MATCH'
+  | 'CONFLICT_ALREADY_LINKED'
+  | 'CONFLICT_AMBIGUOUS'
+  | 'CONFLICT_DUPLICATE_EMPLOYEE'
+  | 'INVALID_EMAIL';
+
+export type EmployeeAutoLinkOutcome =
+  'LINKED' | 'NO_MATCH' | 'SKIPPED_AMBIGUOUS' | 'SKIPPED_ALREADY_LINKED';
+
+export interface EmployeeLinkPreviewResult {
+  normalizedEmail: string | null;
+  status: EmployeeLinkPreviewStatus;
+  matchedEmail: string | null;
+  existingEmployeeCode: string | null;
+  message: string;
+}
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 @Injectable()
 export class OrganizationService {
   constructor(
@@ -185,6 +206,7 @@ export class OrganizationService {
         take: query.limit,
         select: {
           id: true,
+          userId: true,
           employeeCode: true,
           fullName: true,
           workEmail: true,
@@ -195,15 +217,37 @@ export class OrganizationService {
           designation: { select: { id: true, title: true } },
           reportingManager: { select: { id: true, employeeCode: true, fullName: true } },
           ...(canSeePrivate
-            ? { phone: true, personalEmail: true, exitDate: true, userId: true }
+            ? {
+                phone: true,
+                personalEmail: true,
+                exitDate: true,
+                user: { select: { email: true } },
+              }
             : {}),
         },
       }),
       this.prisma.employee.count({ where }),
     ]);
 
+    const data = items.map((item) => {
+      const { userId, user, ...rest } = item as typeof item & {
+        userId?: string | null;
+        user?: { email: string } | null;
+      };
+      return {
+        ...rest,
+        hasLinkedUser: Boolean(userId),
+        ...(canSeePrivate
+          ? {
+              userId: userId ?? null,
+              linkedUserEmail: user?.email ?? null,
+            }
+          : {}),
+      };
+    });
+
     return {
-      data: items,
+      data,
       meta: {
         page: query.page,
         limit: query.limit,
@@ -211,6 +255,83 @@ export class OrganizationService {
         totalPages: Math.max(1, Math.ceil(total / query.limit)),
         timestamp: new Date().toISOString(),
       },
+    };
+  }
+
+  async previewUserLinkByWorkEmail(workEmailRaw: string): Promise<EmployeeLinkPreviewResult> {
+    const normalizedEmail = workEmailRaw.trim().toLowerCase();
+    if (!normalizedEmail || !SIMPLE_EMAIL_REGEX.test(normalizedEmail)) {
+      return {
+        normalizedEmail: null,
+        status: 'INVALID_EMAIL',
+        matchedEmail: null,
+        existingEmployeeCode: null,
+        message: 'Enter a valid work email address to check account linking.',
+      };
+    }
+
+    const existingEmployees = await this.prisma.employee.findMany({
+      where: { workEmail: { equals: normalizedEmail, mode: 'insensitive' } },
+      select: { id: true, employeeCode: true },
+    });
+    if (existingEmployees.length > 0) {
+      return {
+        normalizedEmail,
+        status: 'CONFLICT_DUPLICATE_EMPLOYEE',
+        matchedEmail: null,
+        existingEmployeeCode: existingEmployees[0]?.employeeCode ?? null,
+        message: `Work email is already assigned to employee ${existingEmployees[0]?.employeeCode ?? ''}.`,
+      };
+    }
+
+    const matchingUsers = await this.prisma.user.findMany({
+      where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+      select: {
+        id: true,
+        email: true,
+        employee: { select: { id: true, employeeCode: true } },
+      },
+    });
+
+    if (matchingUsers.length === 0) {
+      return {
+        normalizedEmail,
+        status: 'NO_MATCH',
+        matchedEmail: null,
+        existingEmployeeCode: null,
+        message:
+          'No matching User Account found. The employee will remain unlinked until an account with this email is provisioned.',
+      };
+    }
+
+    if (matchingUsers.length > 1) {
+      return {
+        normalizedEmail,
+        status: 'CONFLICT_AMBIGUOUS',
+        matchedEmail: null,
+        existingEmployeeCode: null,
+        message:
+          'Multiple User Accounts match this email case-insensitively. Automatic linking will be skipped due to ambiguity.',
+      };
+    }
+
+    const candidate = matchingUsers[0]!;
+    if (candidate.employee) {
+      return {
+        normalizedEmail,
+        status: 'CONFLICT_ALREADY_LINKED',
+        matchedEmail: candidate.email,
+        existingEmployeeCode: candidate.employee.employeeCode,
+        message: `Matching User Account (${candidate.email}) is already linked to ${candidate.employee.employeeCode}; it will not be overwritten or linked to multiple employees.`,
+      };
+    }
+
+    return {
+      normalizedEmail,
+      status: 'WILL_LINK',
+      matchedEmail: candidate.email,
+      existingEmployeeCode: null,
+      message: `Matching User Account (${candidate.email}) found — it will be linked automatically when saved.`,
     };
   }
 
@@ -263,46 +384,121 @@ export class OrganizationService {
     const workEmail = dto.workEmail.trim().toLowerCase();
     const employeeCode = dto.employeeCode.trim().toUpperCase();
 
-    const dup = await this.prisma.employee.findFirst({
-      where: { OR: [{ employeeCode }, { workEmail }] },
-    });
-    if (dup) {
-      throw new ConflictException({
-        code: 'EMPLOYEE_DUPLICATE',
-        message: 'Employee code or work email already exists.',
-      });
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const dup = await tx.employee.findFirst({
+            where: {
+              OR: [{ employeeCode }, { workEmail: { equals: workEmail, mode: 'insensitive' } }],
+            },
+          });
+          if (dup) {
+            throw new ConflictException({
+              code: 'EMPLOYEE_DUPLICATE',
+              message: 'Employee code or work email already exists.',
+            });
+          }
+
+          if (dto.reportingManagerId) {
+            const mgr = await tx.employee.findUnique({ where: { id: dto.reportingManagerId } });
+            if (!mgr) throw new BadRequestException('Reporting manager does not exist.');
+          }
+
+          const matchingUsers = await tx.user.findMany({
+            where: { email: { equals: workEmail, mode: 'insensitive' } },
+            select: {
+              id: true,
+              email: true,
+              employee: { select: { id: true, employeeCode: true } },
+              userRoles: { select: { role: { select: { code: true } } } },
+            },
+          });
+
+          let linkedUserId: string | null = null;
+          let linkOutcome: EmployeeAutoLinkOutcome = 'NO_MATCH';
+          let matchedUser: (typeof matchingUsers)[number] | null = null;
+
+          if (matchingUsers.length === 1) {
+            const candidate = matchingUsers[0]!;
+            if (candidate.employee === null) {
+              linkedUserId = candidate.id;
+              linkOutcome = 'LINKED';
+              matchedUser = candidate;
+            } else {
+              linkOutcome = 'SKIPPED_ALREADY_LINKED';
+            }
+          } else if (matchingUsers.length > 1) {
+            linkOutcome = 'SKIPPED_AMBIGUOUS';
+          }
+
+          const created = await tx.employee.create({
+            data: {
+              userId: linkedUserId,
+              employeeCode,
+              fullName: dto.fullName.trim(),
+              workEmail,
+              personalEmail: dto.personalEmail?.trim().toLowerCase() ?? null,
+              phone: dto.phone?.trim() ?? null,
+              departmentId: dto.departmentId ?? null,
+              designationId: dto.designationId ?? null,
+              reportingManagerId: dto.reportingManagerId ?? null,
+              joiningDate: new Date(dto.joiningDate),
+              employmentType: dto.employmentType,
+              employmentStatus: dto.employmentStatus ?? EmploymentStatus.ACTIVE,
+            },
+          });
+
+          const audit = new AuditService(tx as unknown as PrismaService);
+          await audit.log({
+            actorUserId: actor.userId,
+            action: 'EMPLOYEE_CREATED',
+            entityType: 'Employee',
+            entityId: created.id,
+            afterState: created,
+          });
+
+          if (linkedUserId && matchedUser) {
+            await audit.log({
+              actorUserId: actor.userId,
+              action: 'EMPLOYEE_USER_LINKED',
+              entityType: 'Employee',
+              entityId: created.id,
+              beforeState: {
+                employeeId: created.id,
+                employeeCode: created.employeeCode,
+                workEmail: created.workEmail,
+                userId: null,
+              },
+              afterState: {
+                employeeId: created.id,
+                employeeCode: created.employeeCode,
+                workEmail: created.workEmail,
+                userId: linkedUserId,
+                userEmail: matchedUser.email,
+                userRoles: matchedUser.userRoles.map((ur) => ur.role.code),
+                source: 'AUTO_LINK_ON_EMPLOYEE_CREATE',
+              },
+            });
+          }
+
+          return {
+            ...created,
+            hasLinkedUser: Boolean(created.userId),
+            linkOutcome,
+          };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException({
+          code: 'EMPLOYEE_LINK_OR_DUPLICATE_CONFLICT',
+          message:
+            'Concurrent modification or duplicate Employee ID / work email / User link detected.',
+        });
+      }
+      throw err;
     }
-
-    if (dto.reportingManagerId) {
-      const mgr = await this.prisma.employee.findUnique({ where: { id: dto.reportingManagerId } });
-      if (!mgr) throw new BadRequestException('Reporting manager does not exist.');
-    }
-
-    const created = await this.prisma.employee.create({
-      data: {
-        employeeCode,
-        fullName: dto.fullName.trim(),
-        workEmail,
-        personalEmail: dto.personalEmail?.trim().toLowerCase() ?? null,
-        phone: dto.phone?.trim() ?? null,
-        departmentId: dto.departmentId ?? null,
-        designationId: dto.designationId ?? null,
-        reportingManagerId: dto.reportingManagerId ?? null,
-        joiningDate: new Date(dto.joiningDate),
-        employmentType: dto.employmentType,
-        employmentStatus: dto.employmentStatus ?? EmploymentStatus.ACTIVE,
-      },
-    });
-
-    await this.audit.log({
-      actorUserId: actor.userId,
-      action: 'EMPLOYEE_CREATED',
-      entityType: 'Employee',
-      entityId: created.id,
-      afterState: created,
-    });
-
-    return created;
   }
 
   async updateEmployee(actor: AuthContext, id: string, dto: UpdateEmployeeDto) {

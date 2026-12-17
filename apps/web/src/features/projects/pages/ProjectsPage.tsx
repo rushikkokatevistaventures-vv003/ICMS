@@ -74,6 +74,7 @@ export function ProjectsPage() {
   });
 
   const projects = projectsQuery.data?.data ?? [];
+  const isMissingLinkedEmployee = scope === 'mine' && Boolean(user) && !user?.employeeId;
 
   return (
     <div className="space-y-6">
@@ -223,6 +224,13 @@ export function ProjectsPage() {
           </Select>
         </CardHeader>
         <CardContent>
+          {isMissingLinkedEmployee && (
+            <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
+              Your login account is not linked to an Employee record yet, so My Projects cannot
+              match assigned projects. Contact an administrator to ensure your Employee record work
+              email matches your login email.
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b text-xs uppercase text-muted-foreground">
@@ -262,7 +270,11 @@ export function ProjectsPage() {
                 {projects.length === 0 && (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-muted-foreground">
-                      {projectsQuery.isLoading ? 'Loading projects...' : 'No projects found.'}
+                      {projectsQuery.isLoading
+                        ? 'Loading projects...'
+                        : isMissingLinkedEmployee
+                          ? 'No projects visible until your login account is linked to an Employee record.'
+                          : 'No projects found.'}
                     </td>
                   </tr>
                 )}

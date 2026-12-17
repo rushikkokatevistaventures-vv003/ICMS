@@ -507,4 +507,278 @@ describe('ICMS Web Auth & Permission-Gated Navigation', () => {
       expect(serverHasSession).toBe(false);
     });
   });
+
+  it('explains missing employee linkage on ProjectsPage when PM has no employeeId, and shows projects once linked', async () => {
+    let linkedEmployeeId: string | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u-pm',
+                sessionId: 's-pm',
+                email: 'projectlead@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.PROJECT_MANAGER],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.PROJECT_MANAGER],
+                employeeId: linkedEmployeeId,
+                employeeCode: linkedEmployeeId ? 'PM-001' : null,
+                fullName: linkedEmployeeId ? 'Project Lead' : null,
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/projects')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: linkedEmployeeId
+                ? [
+                    {
+                      id: 'p-1',
+                      projectCode: 'PRJ-001',
+                      name: 'ICMS',
+                      status: 'ACTIVE',
+                      client: null,
+                      projectManager: {
+                        id: linkedEmployeeId,
+                        employeeCode: 'PM-001',
+                        fullName: 'Project Lead',
+                      },
+                      estimatedHours: 180,
+                      actualHours: 0,
+                      actualSeconds: 0,
+                    },
+                  ]
+                : [],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: { items: [], unreadCount: 0 },
+            meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    const unlinkedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={unlinkedClient}>
+        <MemoryRouter initialEntries={['/projects']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Your login account is not linked to an Employee record yet/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No projects found.')).not.toBeInTheDocument();
+    cleanup();
+
+    linkedEmployeeId = 'emp-pm-1';
+    const linkedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={linkedClient}>
+        <MemoryRouter initialEntries={['/projects']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('PRJ-001')).toBeInTheDocument();
+  });
+
+  it('shows employee link statuses & preview on Employee Directory and linked employee info on Users & Roles', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                userId: 'u-super',
+                sessionId: 's-super',
+                email: 'admin@company.com',
+                authState: SessionAuthState.AUTHENTICATED,
+                mustChangePassword: false,
+                mfaEnabled: false,
+                mfaRequiredByRole: false,
+                roles: [RoleCode.SUPER_ADMIN],
+                permissions: DEFAULT_ROLE_PERMISSIONS[RoleCode.SUPER_ADMIN],
+                employeeId: null,
+                employeeCode: null,
+                fullName: null,
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/employees/link-preview')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                normalizedEmail: 'alice@company.com',
+                status: 'WILL_LINK',
+                matchedEmail: 'alice@company.com',
+                existingEmployeeCode: null,
+                message:
+                  'Matching User Account (alice@company.com) found — it will be linked automatically when saved.',
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/employees')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'e-1',
+                  employeeCode: 'PM-001',
+                  fullName: 'Lead User',
+                  workEmail: 'lead@company.com',
+                  employmentType: 'FULL_TIME',
+                  employmentStatus: 'ACTIVE',
+                  joiningDate: '2026-12-16',
+                  hasLinkedUser: true,
+                  linkedUserEmail: 'lead@company.com',
+                },
+                {
+                  id: 'e-2',
+                  employeeCode: 'VV-009',
+                  fullName: 'Pending Account',
+                  workEmail: 'pending@company.com',
+                  employmentType: 'FULL_TIME',
+                  employmentStatus: 'ACTIVE',
+                  joiningDate: '2026-12-16',
+                  hasLinkedUser: false,
+                  linkedUserEmail: null,
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/users')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'u-1',
+                  email: 'lead@company.com',
+                  status: 'ACTIVE',
+                  mustChangePassword: false,
+                  lastLoginAt: null,
+                  mfaEnabled: false,
+                  employee: { id: 'e-1', employeeCode: 'PM-001', fullName: 'Lead User' },
+                  roles: [{ id: 'r1', code: RoleCode.PROJECT_MANAGER, name: 'Project Manager' }],
+                },
+                {
+                  id: 'u-2',
+                  email: 'admin@company.com',
+                  status: 'ACTIVE',
+                  mustChangePassword: false,
+                  lastLoginAt: null,
+                  mfaEnabled: false,
+                  employee: null,
+                  roles: [{ id: 'r2', code: RoleCode.SUPER_ADMIN, name: 'Super Admin' }],
+                },
+              ],
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.endsWith('/admin/mfa-policy')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                mode: 'OPTIONAL',
+                mandatoryRoles: [],
+                source: 'COMPANY_SETTING',
+                environmentDefault: { mode: 'OPTIONAL', mandatoryRoles: [] },
+                nodeEnv: 'production',
+              },
+              meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [],
+            meta: { timestamp: '2026-12-17T06:00:00.000Z' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    const orgClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={orgClient}>
+        <MemoryRouter initialEntries={['/organization']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Linked')).toBeInTheDocument();
+    expect(screen.getByText('Unlinked')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Employee' }));
+    fireEvent.change(screen.getByLabelText('Work Email'), {
+      target: { value: 'alice@company.com' },
+    });
+    expect(
+      await screen.findByText(
+        /Matching User Account \(alice@company\.com\) found — it will be linked automatically when saved\./i,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+
+    const adminClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={adminClient}>
+        <MemoryRouter initialEntries={['/admin/users']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Lead User')).toBeInTheDocument();
+    expect(screen.getByText('PM-001')).toBeInTheDocument();
+    expect(screen.getByText('No linked employee')).toBeInTheDocument();
+  });
+
 });

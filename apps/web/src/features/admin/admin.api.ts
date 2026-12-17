@@ -36,6 +36,21 @@ export interface MfaPolicyState extends MfaPolicyConfig {
   nodeEnv: string;
 }
 
+export interface CreateUserResponse {
+  id: string;
+  email: string;
+  status: UserStatus;
+  mustChangePassword: boolean;
+  createdAt: string;
+  linkedEmployee: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    workEmail: string;
+  } | null;
+  linkOutcome: 'LINKED' | 'NO_MATCH' | 'SKIPPED_AMBIGUOUS' | 'SKIPPED_ALREADY_LINKED';
+}
+
 export const adminApi = {
   getMfaPolicy: () => apiFetch<MfaPolicyState>('/admin/settings/mfa-policy'),
   updateMfaPolicy: (payload: { mode: MfaEnforcementMode; mandatoryRoles: RoleCode[] }) =>
@@ -50,7 +65,8 @@ export const adminApi = {
     temporaryPassword: string;
     roleIds: string[];
     employeeId?: string;
-  }) => apiFetch('/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
+  }) =>
+    apiFetch<CreateUserResponse>('/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
   updateUserStatus: (id: string, status: UserStatus) =>
     apiFetch(`/admin/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   revokeUserSessions: (id: string) => apiFetch(`/admin/users/${id}/sessions`, { method: 'DELETE' }),

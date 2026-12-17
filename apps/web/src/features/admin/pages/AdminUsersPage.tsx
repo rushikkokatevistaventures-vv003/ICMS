@@ -18,6 +18,7 @@ export function AdminUsersPage() {
   const [email, setEmail] = React.useState('');
   const [temporaryPassword, setTemporaryPassword] = React.useState('');
   const [selectedRoleId, setSelectedRoleId] = React.useState('');
+  const [accountNotice, setAccountNotice] = React.useState<string | null>(null);
   const [policyMode, setPolicyMode] = React.useState<MfaEnforcementMode>('OPTIONAL');
   const [mandatoryRoles, setMandatoryRoles] = React.useState<RoleCode[]>([]);
 
@@ -63,11 +64,22 @@ export function AdminUsersPage() {
         temporaryPassword,
         roleIds: selectedRoleId ? [selectedRoleId] : [],
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const created = res.data;
+      if (created.linkedEmployee) {
+        setAccountNotice(
+          `Provisioned ${created.email} and automatically linked to ${created.linkedEmployee.employeeCode} • ${created.linkedEmployee.fullName}.`,
+        );
+      } else {
+        setAccountNotice(
+          `Provisioned ${created.email} without a linked employee (no unlinked matching Employee record found).`,
+        );
+      }
       setEmail('');
       setTemporaryPassword('');
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'audit-logs'] });
+      void queryClient.invalidateQueries({ queryKey: ['employees'] });
     },
   });
 
@@ -192,6 +204,11 @@ export function AdminUsersPage() {
                 {createMutation.error.message}
               </div>
             )}
+            {accountNotice && (
+              <div className="col-span-full rounded border bg-muted/40 px-3 py-2 text-sm text-foreground">
+                {accountNotice}
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="admin-email">Email</Label>
               <Input
@@ -248,6 +265,7 @@ export function AdminUsersPage() {
               <thead className="border-b text-xs uppercase text-muted-foreground">
                 <tr>
                   <th className="py-2 pr-4">Email</th>
+                  <th className="py-2 pr-4">Linked Employee</th>
                   <th className="py-2 pr-4">Roles</th>
                   <th className="py-2 pr-4">MFA</th>
                   <th className="py-2 pr-4">Status</th>
@@ -259,10 +277,17 @@ export function AdminUsersPage() {
                   <tr key={u.id}>
                     <td className="py-2.5 pr-4">
                       <div className="font-medium">{u.email}</div>
-                      {u.employee && (
-                        <div className="text-xs text-muted-foreground">
-                          {u.employee.employeeCode} • {u.employee.fullName}
+                    </td>
+                    <td className="py-2.5 pr-4">
+                      {u.employee ? (
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline" className="font-mono text-xs">
+                            {u.employee.employeeCode}
+                          </Badge>
+                          <span className="text-sm">{u.employee.fullName}</span>
                         </div>
+                      ) : (
+                        <Badge variant="warning">No linked employee</Badge>
                       )}
                     </td>
                     <td className="py-2.5 pr-4">

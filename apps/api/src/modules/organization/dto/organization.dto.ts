@@ -284,6 +284,12 @@ export class CreateContractDto {
   supersedeActive?: boolean;
 }
 
+export class EmployeeLinkPreviewQueryDto {
+  @ApiProperty({ example: 'member@company.com' })
+  @IsString()
+  workEmail!: string;
+}
+
 export class UploadDocumentDto {
   @ApiProperty({ example: 'OFFER_LETTER' })
   @IsString()

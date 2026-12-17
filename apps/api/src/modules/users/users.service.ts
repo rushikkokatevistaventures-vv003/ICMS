@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { RoleCode, UserStatus } from '@icms/shared';
+import { Prisma } from '@prisma/client';
 import { AuthContext } from '../../common/types/auth-context';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -61,7 +62,9 @@ export class UsersService {
   async createUser(actor: AuthContext, dto: CreateUserDto) {
     const email = dto.email.trim().toLowerCase();
 
-    const existing = await this.prisma.user.findUnique({ where: { email } });
+    const existing = await this.prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+    });
     if (existing) {
       throw new ConflictException({
         code: 'EMAIL_EXISTS',
@@ -79,66 +82,178 @@ export class UsersService {
       });
     }
 
-    if (dto.employeeId) {
-      const emp = await this.prisma.employee.findUnique({ where: { id: dto.employeeId } });
-      if (!emp) {
-        throw new NotFoundException('Linked employee record not found.');
-      }
-      if (emp.userId) {
-        throw new ConflictException({
-          code: 'EMPLOYEE_ALREADY_LINKED',
-          message: 'Employee already has a linked user account.',
-        });
-      }
-    }
-
     const passwordHash = await this.crypto.hashPassword(dto.temporaryPassword);
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          email,
-          passwordHash,
-          mustChangePassword: true,
-          userRoles: {
-            create: dto.roleIds.map((roleId) => ({
-              roleId,
-              assignedById: actor.userId,
-            })),
-          },
-        },
-        select: {
-          id: true,
-          email: true,
-          status: true,
-          mustChangePassword: true,
-          createdAt: true,
-        },
-      });
+    try {
+      const outcome = await this.prisma.$transaction(
+        async (tx) => {
+          const dupInTx = await tx.user.findFirst({
+            where: { email: { equals: email, mode: 'insensitive' } },
+          });
+          if (dupInTx) {
+            throw new ConflictException({
+              code: 'EMAIL_EXISTS',
+              message: 'A user account with this email already exists.',
+            });
+          }
 
-      if (dto.employeeId) {
-        await tx.employee.update({
-          where: { id: dto.employeeId },
-          data: { userId: user.id },
+          let targetEmployee: {
+            id: string;
+            employeeCode: string;
+            fullName: string;
+            workEmail: string;
+            userId: string | null;
+          } | null = null;
+          let linkOutcome: 'LINKED' | 'NO_MATCH' | 'SKIPPED_AMBIGUOUS' | 'SKIPPED_ALREADY_LINKED' =
+            'NO_MATCH';
+          let linkSource: 'EXPLICIT_ON_USER_CREATE' | 'AUTO_LINK_ON_USER_CREATE' | null = null;
+
+          if (dto.employeeId) {
+            const emp = await tx.employee.findUnique({
+              where: { id: dto.employeeId },
+              select: {
+                id: true,
+                employeeCode: true,
+                fullName: true,
+                workEmail: true,
+                userId: true,
+              },
+            });
+            if (!emp) {
+              throw new NotFoundException('Linked employee record not found.');
+            }
+            if (emp.userId) {
+              throw new ConflictException({
+                code: 'EMPLOYEE_ALREADY_LINKED',
+                message: 'Employee already has a linked user account.',
+              });
+            }
+            targetEmployee = emp;
+            linkOutcome = 'LINKED';
+            linkSource = 'EXPLICIT_ON_USER_CREATE';
+          } else {
+            const matchingEmployees = await tx.employee.findMany({
+              where: { workEmail: { equals: email, mode: 'insensitive' } },
+              select: {
+                id: true,
+                employeeCode: true,
+                fullName: true,
+                workEmail: true,
+                userId: true,
+              },
+            });
+            if (matchingEmployees.length === 1) {
+              const candidate = matchingEmployees[0]!;
+              if (candidate.userId === null) {
+                targetEmployee = candidate;
+                linkOutcome = 'LINKED';
+                linkSource = 'AUTO_LINK_ON_USER_CREATE';
+              } else {
+                linkOutcome = 'SKIPPED_ALREADY_LINKED';
+              }
+            } else if (matchingEmployees.length > 1) {
+              linkOutcome = 'SKIPPED_AMBIGUOUS';
+            }
+          }
+
+          const user = await tx.user.create({
+            data: {
+              email,
+              passwordHash,
+              mustChangePassword: true,
+              userRoles: {
+                create: dto.roleIds.map((roleId) => ({
+                  roleId,
+                  assignedById: actor.userId,
+                })),
+              },
+            },
+            select: {
+              id: true,
+              email: true,
+              status: true,
+              mustChangePassword: true,
+              createdAt: true,
+            },
+          });
+
+          if (targetEmployee) {
+            const linked = await tx.employee.updateMany({
+              where: { id: targetEmployee.id, userId: null },
+              data: { userId: user.id },
+            });
+            if (linked.count !== 1) {
+              throw new ConflictException({
+                code: 'EMPLOYEE_ALREADY_LINKED',
+                message: 'Employee was linked concurrently to another user account.',
+              });
+            }
+          }
+
+          const audit = new AuditService(tx as unknown as PrismaService);
+          await audit.log({
+            actorUserId: actor.userId,
+            action: 'USER_PROVISIONED',
+            entityType: 'User',
+            entityId: user.id,
+            afterState: {
+              email: user.email,
+              roleIds: dto.roleIds,
+              employeeId: targetEmployee?.id ?? null,
+              linkOutcome,
+            },
+          });
+
+          if (targetEmployee && linkSource) {
+            await audit.log({
+              actorUserId: actor.userId,
+              action: 'EMPLOYEE_USER_LINKED',
+              entityType: 'Employee',
+              entityId: targetEmployee.id,
+              beforeState: {
+                employeeId: targetEmployee.id,
+                employeeCode: targetEmployee.employeeCode,
+                workEmail: targetEmployee.workEmail,
+                userId: null,
+              },
+              afterState: {
+                employeeId: targetEmployee.id,
+                employeeCode: targetEmployee.employeeCode,
+                workEmail: targetEmployee.workEmail,
+                userId: user.id,
+                userEmail: user.email,
+                userRoles: roles.map((r) => r.code),
+                source: linkSource,
+              },
+            });
+          }
+
+          return {
+            ...user,
+            linkedEmployee: targetEmployee
+              ? {
+                  id: targetEmployee.id,
+                  employeeCode: targetEmployee.employeeCode,
+                  fullName: targetEmployee.fullName,
+                  workEmail: targetEmployee.workEmail,
+                }
+              : null,
+            linkOutcome,
+          };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+
+      return outcome;
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException({
+          code: 'USER_CREATE_CONFLICT',
+          message: 'Concurrent modification or duplicate email / employee link detected.',
         });
       }
-
-      return user;
-    });
-
-    await this.audit.log({
-      actorUserId: actor.userId,
-      action: 'USER_PROVISIONED',
-      entityType: 'User',
-      entityId: created.id,
-      afterState: {
-        email: created.email,
-        roleIds: dto.roleIds,
-        employeeId: dto.employeeId ?? null,
-      },
-    });
-
-    return created;
+      throw err;
+    }
   }
 
   async updateStatus(actor: AuthContext, userId: string, status: UserStatus) {

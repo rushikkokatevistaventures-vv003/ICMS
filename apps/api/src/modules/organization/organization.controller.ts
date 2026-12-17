@@ -25,6 +25,7 @@ import {
   CreateDepartmentDto,
   CreateDesignationDto,
   CreateEmployeeDto,
+  EmployeeLinkPreviewQueryDto,
   EmployeeQueryDto,
   UpdateDepartmentDto,
   UpdateDesignationDto,
@@ -103,6 +104,15 @@ export class OrganizationController {
   @ApiOperation({ summary: 'Create employee profile (FULL_TIME, INTERN, or FREELANCER)' })
   createEmployee(@CurrentUser() actor: AuthContext, @Body() dto: CreateEmployeeDto) {
     return this.orgService.createEmployee(actor, dto);
+  }
+
+  @Get('employees/link-preview')
+  @RequirePermissions(PERMISSIONS.EMPLOYEES_CREATE)
+  @ApiOperation({
+    summary: 'Preview whether a User Account will auto-link to a work email on employee creation',
+  })
+  previewEmployeeUserLink(@Query() query: EmployeeLinkPreviewQueryDto) {
+    return this.orgService.previewUserLinkByWorkEmail(query.workEmail);
   }
 
   @Get('employees/:id')

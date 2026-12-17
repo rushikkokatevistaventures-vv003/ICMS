@@ -31,6 +31,23 @@ export interface EmployeeSummary {
   phone?: string | null;
   personalEmail?: string | null;
   userId?: string | null;
+  hasLinkedUser?: boolean;
+  linkedUserEmail?: string | null;
+  linkOutcome?: 'LINKED' | 'NO_MATCH' | 'SKIPPED_AMBIGUOUS' | 'SKIPPED_ALREADY_LINKED';
+}
+
+export interface EmployeeLinkPreview {
+  normalizedEmail: string | null;
+  status:
+    | 'WILL_LINK'
+    | 'NO_MATCH'
+    | 'CONFLICT_ALREADY_LINKED'
+    | 'CONFLICT_AMBIGUOUS'
+    | 'CONFLICT_DUPLICATE_EMPLOYEE'
+    | 'INVALID_EMAIL';
+  matchedEmail: string | null;
+  existingEmployeeCode: string | null;
+  message: string;
 }
 
 export interface EmploymentContract {
@@ -77,6 +94,10 @@ export const orgApi = {
     return apiFetch<EmployeeSummary[]>(`/employees${suffix}`);
   },
   getEmployee: (id: string) => apiFetch<EmployeeSummary>(`/employees/${id}`),
+  previewUserLink: (workEmail: string) =>
+    apiFetch<EmployeeLinkPreview>(
+      `/employees/link-preview?workEmail=${encodeURIComponent(workEmail.trim())}`,
+    ),
   createEmployee: (payload: {
     employeeCode: string;
     fullName: string;

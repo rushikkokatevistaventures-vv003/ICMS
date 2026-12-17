@@ -28,6 +28,15 @@ export function EmployeesPage() {
   const [newType, setNewType] = React.useState<EmploymentType>(EmploymentType.FULL_TIME);
   const [departmentId, setDepartmentId] = React.useState('');
   const [designationId, setDesignationId] = React.useState('');
+  const [createNotice, setCreateNotice] = React.useState<string | null>(null);
+
+  const trimmedWorkEmail = workEmail.trim();
+  const linkPreviewQuery = useQuery({
+    queryKey: ['employees', 'link-preview', trimmedWorkEmail.toLowerCase()],
+    queryFn: () => orgApi.previewUserLink(trimmedWorkEmail),
+    enabled: showCreate && canCreate && trimmedWorkEmail.includes('@'),
+    staleTime: 10_000,
+  });
 
   const employeesQuery = useQuery({
     queryKey: ['employees', { search, employmentType }],
@@ -55,16 +64,36 @@ export function EmployeesPage() {
         ...(departmentId ? { departmentId } : {}),
         ...(designationId ? { designationId } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
+      const emp = res.data;
+      if (emp.linkOutcome === 'LINKED') {
+        setCreateNotice(
+          `Created ${emp.employeeCode} (${emp.fullName}) and automatically linked matching User Account (${emp.workEmail}).`,
+        );
+      } else if (emp.linkOutcome === 'SKIPPED_ALREADY_LINKED') {
+        setCreateNotice(
+          `Created ${emp.employeeCode} (${emp.fullName}) without linking because the matching User Account is already linked to another employee.`,
+        );
+      } else if (emp.linkOutcome === 'SKIPPED_AMBIGUOUS') {
+        setCreateNotice(
+          `Created ${emp.employeeCode} (${emp.fullName}) without linking because multiple User Accounts matched ${emp.workEmail}.`,
+        );
+      } else {
+        setCreateNotice(
+          `Created ${emp.employeeCode} (${emp.fullName}) as unlinked until a User Account with ${emp.workEmail} is provisioned.`,
+        );
+      }
       setShowCreate(false);
       setEmployeeCode('');
       setFullName('');
       setWorkEmail('');
       void queryClient.invalidateQueries({ queryKey: ['employees'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
     },
   });
 
   const employees = employeesQuery.data?.data ?? [];
+  const preview = linkPreviewQuery.data?.data;
 
   return (
     <div className="space-y-6">
@@ -128,6 +157,19 @@ export function EmployeesPage() {
                   value={workEmail}
                   onChange={(e) => setWorkEmail(e.target.value)}
                 />
+                {preview && preview.status !== 'INVALID_EMAIL' && (
+                  <p
+                    className={
+                      preview.status === 'WILL_LINK'
+                        ? 'text-xs text-emerald-700'
+                        : preview.status === 'NO_MATCH'
+                          ? 'text-xs text-muted-foreground'
+                          : 'text-xs font-medium text-amber-700'
+                    }
+                  >
+                    {preview.message}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="emp-type">Employment Type</Label>
@@ -191,6 +233,12 @@ export function EmployeesPage() {
         </Card>
       )}
 
+      {createNotice && (
+        <div className="rounded-md border bg-card px-4 py-2.5 text-sm text-foreground">
+          {createNotice}
+        </div>
+      )}
+
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <Input
@@ -221,36 +269,56 @@ export function EmployeesPage() {
                   <th className="py-2.5 pr-4">Designation</th>
                   <th className="py-2.5 pr-4">Type</th>
                   <th className="py-2.5 pr-4">Status</th>
+                  <th className="py-2.5 pr-4">User Account</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {employees.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-muted/40">
-                    <td className="py-2.5 pr-4 font-mono text-xs">{emp.employeeCode}</td>
-                    <td className="py-2.5 pr-4">
-                      <Link
-                        to={`/organization/employees/${emp.id}`}
-                        className="font-medium text-primary hover:underline"
-                      >
-                        {emp.fullName}
-                      </Link>
-                      <div className="text-xs text-muted-foreground">{emp.workEmail}</div>
-                    </td>
-                    <td className="py-2.5 pr-4">{emp.department?.name ?? '—'}</td>
-                    <td className="py-2.5 pr-4">{emp.designation?.title ?? '—'}</td>
-                    <td className="py-2.5 pr-4">
-                      <Badge variant="outline">{emp.employmentType}</Badge>
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      <Badge variant={emp.employmentStatus === 'ACTIVE' ? 'success' : 'secondary'}>
-                        {emp.employmentStatus}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
+                {employees.map((emp) => {
+                  const isLinked = emp.hasLinkedUser ?? Boolean(emp.userId);
+                  return (
+                    <tr key={emp.id} className="hover:bg-muted/40">
+                      <td className="py-2.5 pr-4 font-mono text-xs">{emp.employeeCode}</td>
+                      <td className="py-2.5 pr-4">
+                        <Link
+                          to={`/organization/employees/${emp.id}`}
+                          className="font-medium text-primary hover:underline"
+                        >
+                          {emp.fullName}
+                        </Link>
+                        <div className="text-xs text-muted-foreground">{emp.workEmail}</div>
+                      </td>
+                      <td className="py-2.5 pr-4">{emp.department?.name ?? '—'}</td>
+                      <td className="py-2.5 pr-4">{emp.designation?.title ?? '—'}</td>
+                      <td className="py-2.5 pr-4">
+                        <Badge variant="outline">{emp.employmentType}</Badge>
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        <Badge
+                          variant={emp.employmentStatus === 'ACTIVE' ? 'success' : 'secondary'}
+                        >
+                          {emp.employmentStatus}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        {isLinked ? (
+                          <div>
+                            <Badge variant="success">Linked</Badge>
+                            {emp.linkedUserEmail && (
+                              <div className="mt-0.5 text-xs text-muted-foreground">
+                                {emp.linkedUserEmail}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <Badge variant="warning">Unlinked</Badge>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {employees.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-muted-foreground">
+                    <td colSpan={7} className="py-8 text-center text-muted-foreground">
                       {employeesQuery.isLoading ? 'Loading directory...' : 'No employees found.'}
                     </td>
                   </tr>
